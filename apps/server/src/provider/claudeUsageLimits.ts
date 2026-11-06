@@ -12,6 +12,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import {
+  applyUsageLimitsUpdate,
   clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
@@ -58,6 +59,21 @@ export interface ClaudeScopedLimitNames {
 export const makeClaudeScopedLimitNames = Ref.make<ClaudeScopedLimitNames>({
   overageIncluded: undefined,
 });
+
+export const makeClaudeLoginUsageLimits = Effect.map(
+  Ref.make<ServerProviderUsageLimits | undefined>(undefined),
+  (reading) => ({
+    record: (update: ProviderUsageLimitsUpdate & { readonly checkedAt: string }) =>
+      Ref.update(reading, (previous) =>
+        applyUsageLimitsUpdate({
+          previous: previous ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
+          update,
+          checkedAt: update.checkedAt,
+        }),
+      ),
+    current: Ref.get(reading),
+  }),
+);
 
 function scopedWindow(
   displayName: string,
