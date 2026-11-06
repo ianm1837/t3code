@@ -38,7 +38,11 @@ import {
 } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
-import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+import {
+  makeClaudeLoginUsageLimits,
+  makeClaudeScopedLimitNames,
+  recordClaudeUsageResponse,
+} from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
@@ -220,12 +224,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
-    const secureStorageDir = claudeSecureStorageDir(processEnv);
-    const loginUsage = secureStorageDir
-      ? yield* ClaudeResetCredits.makeClaudeLoginUsage({
-          configDir: secureStorageDir,
-          scopedLimitNames,
-        })
+    const loginUsage = claudeSecureStorageDir(processEnv)
+      ? yield* makeClaudeLoginUsageLimits
       : undefined;
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
@@ -485,15 +485,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 ),
-              loginUsage &&
-                ((version) =>
-                  loginUsage
-                    .read(version)
-                    .pipe(
-                      Effect.provideService(HttpClient.HttpClient, httpClient),
-                      Effect.provideService(FileSystem.FileSystem, fileSystem),
-                      Effect.provideService(Path.Path, path),
-                    )),
+              loginUsage?.current,
             ),
           ),
           Effect.tap((provider) =>
@@ -515,7 +507,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
 
     let currentProvider: ProviderInstance["snapshot"] | undefined;
     const checkUsageLimits = Effect.gen(function* () {
-      if (!effectiveConfig.enabled || !currentProvider) return undefined;
+      if (!effectiveConfig.enabled || loginUsage || !currentProvider) return undefined;
       const current = yield* currentProvider.getSnapshot;
       const reading = yield* readProbeCredential;
       if (reading.key !== usageCredentialKeys.get(current.auth)) {
@@ -732,9 +724,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       displayName,
       accentColor,
       enabled,
-      snapshot: loginUsage
-        ? { ...snapshot, refresh: loginUsage.requestRefresh.pipe(Effect.andThen(snapshot.refresh)) }
-        : snapshot,
+      snapshot,
       invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       // Unreadable settings report no limit; the thread's own notice covers a refused mode.
