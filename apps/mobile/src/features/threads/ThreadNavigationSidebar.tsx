@@ -99,9 +99,11 @@ import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColu
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
+  ThreadListActiveSectionLabel,
   ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
+  ThreadListPinnedShelfHeader,
   ThreadListSettledShelfHeader,
   ThreadListShowMoreRow,
   ThreadListSnoozedShelfHeader,
@@ -324,6 +326,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     setSettledVisibleCount((count) => count + THREAD_LIST_SETTLED_PAGE_COUNT);
   const {
     loaded: shelfPreferencesLoaded,
+    pinnedShelfExpanded,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
@@ -332,6 +335,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedProjectFolderKeys,
     toggledGroupKeys,
     toggleThreadGroup,
+    togglePinnedShelf,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
@@ -417,6 +421,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
+    pinnedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
     projectFolders,
@@ -762,6 +767,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "list-pinned-shelf":
+        return (
+          <ThreadListPinnedShelfHeader
+            count={item.count}
+            disabled={item.disabled}
+            expanded={item.expanded}
+            onToggle={togglePinnedShelf}
+            pane="sidebar"
+          />
+        );
+      case "list-active-section":
+        return <ThreadListActiveSectionLabel pane="sidebar" />;
       case "list-working-shelf":
         return (
           <ThreadListWorkingShelfHeader

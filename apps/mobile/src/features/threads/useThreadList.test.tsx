@@ -63,6 +63,7 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     now: "2026-01-02T00:00:00.000Z",
     pendingOrder: null,
     shelfPreferencesLoaded: true,
+    pinnedShelfExpanded: true,
     workingShelfEnabled: true,
     workingShelfExpanded: false,
     snoozedShelfExpanded: false,
@@ -715,6 +716,9 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     buildThreadListRowItems({
       items: ids,
       pendingTasks: [],
+      pinnedCount: ids.filter((id) => id.pinned).length,
+      pinnedShelfHeaderIndex: 0,
+      activeStartIndex: ids.filter((id) => id.pinned).length,
       settledCount: 1,
       settledShelfExpanded: true,
       settledShelfHeaderIndex: ids.length - 1,

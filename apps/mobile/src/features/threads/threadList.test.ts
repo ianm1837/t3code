@@ -303,7 +303,11 @@ describe("search lists ranked matches", () => {
   it("lists matches by rank across shelves, then threads listed for their messages", () => {
     const layout = buildThreadListItems({
       threads: [
-        makeThread({ id: ThreadId.make("notes"), title: "Deploy notes" }),
+        makeThread({
+          id: ThreadId.make("notes"),
+          title: "Deploy notes",
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        }),
         makeThread({ id: ThreadId.make("mentioned"), title: "Weekly notes" }),
         makeThread({ id: ThreadId.make("exact"), title: "Deploy", settledOverride: "settled" }),
       ],
@@ -313,6 +317,7 @@ describe("search lists ranked matches", () => {
         [matchKey("mentioned"), {}],
         [matchKey("notes"), {}],
       ]),
+      pinnedShelfExpanded: false,
       settledShelfExpanded: false,
       now: NOW,
     });
@@ -323,6 +328,8 @@ describe("search lists ranked matches", () => {
       ["mentioned", "card"],
     ]);
     expect([...layout.contentOnlyThreadKeys]).toEqual([matchKey("mentioned")]);
+    expect(layout.items[1]?.pinned).toBe(true);
+    expect(layout.pinnedShelfHeaderIndex).toBeNull();
   });
 });
 
@@ -846,6 +853,55 @@ describe("buildThreadListRowItems", () => {
       vi.restoreAllMocks();
       vi.useRealTimers();
     }
+  });
+
+  it("collapses the pinned shelf to its header while keeping the selected pin", () => {
+    const input = {
+      threads: [
+        makeThread({
+          id: ThreadId.make("pinned-open"),
+          title: "pinned-open",
+          pinnedAt: "2026-06-01T12:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("pinned-other"),
+          title: "pinned-other",
+          pinnedAt: "2026-06-01T11:00:00.000Z",
+        }),
+        makeThread({ id: ThreadId.make("active"), title: "active" }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      pinnedShelfExpanded: false,
+    };
+    const collapsed = buildThreadListItems(input);
+    expect(collapsed.items.map((item) => item.thread.id)).toEqual(["active"]);
+    expect(collapsed.pinnedCount).toBe(2);
+    expect(collapsed.pinnedShelfHeaderIndex).toBe(0);
+
+    const items = buildThreadListRowItems({
+      items: collapsed.items,
+      pendingTasks: [makePendingTask("queued")],
+      pinnedCount: collapsed.pinnedCount,
+      pinnedShelfExpanded: false,
+      pinnedShelfHeaderIndex: collapsed.pinnedShelfHeaderIndex,
+      activeStartIndex: collapsed.activeStartIndex,
+    });
+    expect(items.map((item) => item.type)).toEqual([
+      "list-pending",
+      "list-pinned-shelf",
+      "list-active-section",
+      "list-thread",
+    ]);
+    expect(items[1]).toMatchObject({ type: "list-pinned-shelf", count: 2, expanded: false });
+
+    const selected = buildThreadListItems({
+      ...input,
+      selectedThreadKey: `${environmentId}:pinned-open`,
+    });
+    expect(selected.items.map((item) => item.thread.id)).toEqual(["pinned-open", "active"]);
+    expect(selected.items[0]?.pinned).toBe(true);
   });
 });
 
