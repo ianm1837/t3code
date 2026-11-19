@@ -330,7 +330,7 @@ describe("sidebar drag projection", () => {
     },
   );
 
-  it("keeps a visible pinned shelf header at its measured height while dragging", () => {
+  it("keeps a visible pinned shelf header and separator at their measured heights while dragging", () => {
     const items = [
       pinnedHeader,
       thread("p", "pinned"),
@@ -347,9 +347,13 @@ describe("sidebar drag projection", () => {
       pinnedShelf: true,
     });
     const args = layout(items, "a2", "a1");
+    const measured = new Map([
+      [0, 32],
+      [2, 12],
+    ]);
     let top = args.rects[0]!.top;
     const rects = args.rects.map((rect, index) => {
-      const height = index === 0 ? 32 : rect.height;
+      const height = measured.get(index) ?? rect.height;
       const next = { ...rect, top, height, bottom: top + height };
       top += height + (index === 2 ? 0 : 1);
       return next;
