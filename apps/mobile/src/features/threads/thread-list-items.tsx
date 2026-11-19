@@ -477,6 +477,12 @@ type ThreadListShelfHeaderProps = {
 const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
 const SHELF_COPY = {
+  pinned: {
+    label: msg("Pinned", { $context: "thread list section" }),
+    count: msg("{count, plural, one {{count} pinned thread} other {{count} pinned threads}}"),
+    collapse: msg("Collapses the pinned threads."),
+    expand: msg("Expands the pinned threads."),
+  },
   working: {
     label: msg({ context: "thread list section" })`Working`,
     count: ({ count }: { count: number }) =>
@@ -558,6 +564,21 @@ function ThreadListShelfHeader(
     </Pressable>
   );
 }
+
+const ACTIVE_SECTION_LABEL = msg("Active", { $context: "thread list section" });
+
+export const ThreadListActiveSectionLabel = memo(function ThreadListActiveSectionLabel(props: {
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const m = useMessages();
+  return <ThreadListSectionDivider label={m(ACTIVE_SECTION_LABEL)} pane={props.pane} />;
+});
+
+export const ThreadListPinnedShelfHeader = memo(function ThreadListPinnedShelfHeader(
+  props: ThreadListShelfHeaderProps,
+) {
+  return <ThreadListShelfHeader {...props} kind="pinned" />;
+});
 
 export const ThreadListWorkingShelfHeader = memo(function ThreadListWorkingShelfHeader(
   props: ThreadListShelfHeaderProps,
