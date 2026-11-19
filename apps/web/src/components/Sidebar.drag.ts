@@ -216,6 +216,7 @@ export function createSidebarSortingStrategy(input: {
   settledVisibleCount?: number;
   routeThreadKey?: string | null;
   snoozedThreadCount?: number;
+  pinnedShelf?: boolean;
   cardHeight?: number;
   slimHeight?: number;
 }): SortingStrategy {
@@ -354,7 +355,8 @@ export function createSidebarSortingStrategy(input: {
         item.kind === "thread" && item.key === active.key && active.section !== item.section;
       if (
         item.kind === "marker" &&
-        (item.marker === "pinned-header" || item.marker === "pinned-divider")
+        ((item.marker === "pinned-header" && !input.pinnedShelf) ||
+          item.marker === "pinned-divider")
       ) {
         // Each boundary cancels the list's 1px gap with a negative margin.
         return (rect?.height ?? 0) - 1;
