@@ -1607,6 +1607,8 @@ function ChatsContent() {
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
           },
         });
+      } else if (entry.type === "list-pinned-shelf" || entry.type === "list-active-section") {
+        continue;
       } else {
         const kind: ShelfKind =
           entry.type === "list-working-shelf"
