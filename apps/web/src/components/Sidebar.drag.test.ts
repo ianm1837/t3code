@@ -330,6 +330,43 @@ describe("sidebar drag projection", () => {
     },
   );
 
+  it("keeps a visible pinned shelf header at its measured height while dragging", () => {
+    const items = [
+      pinnedHeader,
+      thread("p", "pinned"),
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      settledHeader,
+      thread("s", "settled"),
+    ];
+    const strategy = createSidebarSortingStrategy({
+      items,
+      settledOrder: [],
+      settledExpanded: true,
+      pinnedShelf: true,
+    });
+    const args = layout(items, "a2", "a1");
+    let top = args.rects[0]!.top;
+    const rects = args.rects.map((rect, index) => {
+      const height = index === 0 ? 32 : rect.height;
+      const next = { ...rect, top, height, bottom: top + height };
+      top += height + (index === 2 ? 0 : 1);
+      return next;
+    });
+    const result = new Map(
+      items.map((item, index) => [
+        sidebarListItemId(item),
+        strategy({ ...args, rects, activeNodeRect: rects[args.activeIndex]!, index }),
+      ]),
+    );
+    expect(result.get(sidebarMarkerId("pinned-header"))).toEqual(stationary);
+    expect(result.get("p")?.y).toBe(0);
+    expect(result.get(sidebarMarkerId("pinned-divider"))?.y).toBe(0);
+    expect(result.get("a1")?.y).toBe(83);
+    expect(result.get(sidebarMarkerId("settled-header"))?.y).toBe(0);
+  });
+
   it("uses the canonical settled rank and the destination's slim height", () => {
     const items = [
       pinnedHeader,
