@@ -84,6 +84,12 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("keeps setting a thread's push alert level behind operate scope", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.pushSetThreadNotificationLevel)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });
