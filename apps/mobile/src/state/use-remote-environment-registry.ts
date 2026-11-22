@@ -9,6 +9,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 
+import { unregisterDirectPushForEnvironment } from "../features/agent-awareness/directPushRegistration";
 import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
 
 import { useConnectionController } from "../features/connection/useConnectionController";
@@ -126,6 +127,12 @@ export const savedConnectionsByIdAtom = Atom.make((get) => {
   ) as Record<EnvironmentId, SavedRemoteConnection>;
 }).pipe(Atom.withLabel("mobile:saved-connections-by-id"));
 
+export const connectedEnvironmentIdsAtom = Atom.make((get) =>
+  Object.values(get(savedConnectionsByIdAtom))
+    .map((connection) => connection.environmentId)
+    .filter((environmentId) => get(environmentConnectedAtom(environmentId))),
+).pipe(Atom.withLabel("mobile:connected-environment-ids"));
+
 export function useSavedRemoteConnections() {
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const savedConnectionsById = useAtomValue(savedConnectionsByIdAtom);
@@ -205,9 +212,11 @@ export function useRemoteConnections() {
       text: m(msg("Remove")),
       style: "destructive",
       onPress: () => {
-        void controller.removeEnvironment(environmentId).then((result) => {
-          if (result._tag === "Success") onRemoved?.();
-        });
+        void unregisterDirectPushForEnvironment({ environmentId })
+          .then(() => controller.removeEnvironment(environmentId))
+          .then((result) => {
+            if (result._tag === "Success") onRemoved?.();
+          });
       },
     } as const;
     if (environment.isRelayManaged) {
