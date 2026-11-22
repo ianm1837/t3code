@@ -18,6 +18,10 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  setThreadNotificationLevel,
+  useThreadNotificationLevel,
+} from "../agent-awareness/threadNotificationLevels";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
 import type {
@@ -1498,6 +1502,42 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
+  const notificationLevel = useThreadNotificationLevel({
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+  });
+  const setNotificationLevel = useAtomCommand(setThreadNotificationLevel);
+  const notificationMenuItems = useMemo<MenuAction[]>(
+    () =>
+      notificationLevel === null
+        ? []
+        : [
+            {
+              id: "notifications",
+              title: gt("Notifications"),
+              image: notificationLevel === "off" ? "bell.slash" : "bell",
+              subactions: [
+                {
+                  id: "notifications:all",
+                  title: gt("All", { $context: "thread notification level" }),
+                  state: notificationLevel === "all" ? "on" : "off",
+                },
+                {
+                  id: "notifications:needs-me",
+                  title: gt("Needs me", { $context: "thread notification level" }),
+                  subtitle: gt("Approvals and input only"),
+                  state: notificationLevel === "needs-me" ? "on" : "off",
+                },
+                {
+                  id: "notifications:off",
+                  title: gt("Off", { $context: "thread notification level" }),
+                  state: notificationLevel === "off" ? "on" : "off",
+                },
+              ],
+            } satisfies MenuAction,
+          ],
+    [gt, notificationLevel],
+  );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const secondaryMetaItems = useMemo<MenuAction[]>(
     () => [
@@ -1598,7 +1638,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       secondary: secondaryMetaItems,
       handOff: handOffActions,
     };
-    const trailingWithArchive = [...copyActions, ...autoSettleMenuItems, archiveAction];
+    const trailingWithArchive = [
+      ...copyActions,
+      ...autoSettleMenuItems,
+      ...notificationMenuItems,
+      archiveAction,
+    ];
     if (snoozedRow) {
       return layoutThreadListV2RowMenuActions(
         {
@@ -1617,7 +1662,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ...shared,
           direct: [archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
-          trailing: copyActions,
+          trailing: [...copyActions, ...notificationMenuItems],
           destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
@@ -1673,6 +1718,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onStartMultiSelect,
     thread.runtime,
     canUnsettle,
+    notificationMenuItems,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,
@@ -1698,6 +1744,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
+      if (nativeEvent.event.startsWith("notifications:")) {
+        const level = nativeEvent.event.slice("notifications:".length);
+        if (level === "all" || level === "needs-me" || level === "off") {
+          void setNotificationLevel({
+            environmentId: thread.environmentId,
+            input: { threadId: thread.id, level },
+          });
+        }
+      }
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -1786,6 +1841,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnsnooze,
       markThreadUnread,
       setCustomSnoozeOpen,
+      setNotificationLevel,
       snoozePresets,
       props.snoozePresets,
     ],
