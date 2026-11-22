@@ -73,6 +73,7 @@ import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.t
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as AgentActivityPush from "./push/AgentActivityPush.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -404,6 +405,15 @@ const layerStartupDependencies = (options: {
       Layer.provide(layerServerEnvironment),
       Layer.provide(layerAuth),
       Layer.provide(layerCoreBase),
+    ),
+    Layer.succeed(
+      AgentActivityPush.AgentActivityPush,
+      AgentActivityPush.AgentActivityPush.of({
+        publishThread: () => Effect.void,
+        drain: Effect.void,
+        requestCatchUp: () => Effect.void,
+        start: () => Effect.void,
+      }),
     ),
     Layer.succeed(
       ThreadLaunch.ThreadLaunchService,
