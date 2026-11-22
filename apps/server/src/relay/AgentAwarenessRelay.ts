@@ -442,12 +442,12 @@ export interface AgentAwarenessSource {
   readonly projects: Pick<ProjectService.ProjectService["Service"], "getById" | "snapshot">;
 }
 
-type AgentActivitySinkTarget<Target> =
+export type AgentActivitySinkTarget<Target> =
   | { readonly _tag: "Ready"; readonly target: Target }
   | { readonly _tag: "Disabled" }
   | { readonly _tag: "Unlinked" };
 
-interface AgentActivitySink<Target, E> {
+export interface AgentActivitySink<Target, E> {
   readonly serviceName: string;
   readonly unlinkedReason: string;
   readonly pendingRemovalsSecret: string;
@@ -613,7 +613,7 @@ const makeRelaySink = Effect.gen(function* () {
   return sink;
 });
 
-const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make")(function* <Target, E>({
+export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make")(function* <Target, E>({
   sink,
   threads,
   projects,
