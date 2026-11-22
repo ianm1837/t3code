@@ -100,8 +100,23 @@ Enable **Settings → Labs → Guest links** and T3 Connect on the online host. 
 
 ## Mobile notifications
 
-Sign in to Connect on the phone and each host. Direct pairing alone doesn't deliver push alerts. Enable **Settings → Sharing & access → Publish agent activity** on each host (shares titles, models and status with the relay) and **Settings → Notifications → Device Notifications** on the phone.
+Sign in to Connect on the phone and each host. Direct pairing alone doesn't deliver push alerts, except in a [self-built iOS app](#self-built-ios-app). Enable **Settings → Sharing & access → Publish agent activity** on each host (shares titles, models and status with the relay) and **Settings → Notifications → Device Notifications** on the phone.
 
 While you use T3 Code on a computer, a finished turn waits up to two minutes before your phone alerts. Reading the thread on any device first skips the alert. Approvals, questions and failures always alert right away. To alert for finished turns right away too, turn off **Hold phone alerts while you're at your computer** in **Settings → General** on a computer or **Settings → Notifications** on the phone. It applies to every connected environment that publishes activity, and appears after you reconnect to one that just started publishing.
 
 Ordinary alerts are muted in the foreground. Android needs Google Play services. Reopen after a force-stop and check system **Agent alerts**. Enable **Live Activity Updates** on iOS, **Agent Live Updates** on Android 16+ or **Ongoing Agent Activity** on older Android.
+
+### Self-built iOS app
+
+An iOS app you build under your own Apple Developer team receives alerts straight from your environments, without T3 Connect. Live Activity updates are not available in this app.
+
+1. In your Apple Developer account, create a key with **Apple Push Notifications service (APNs)** enabled and download its `.p8` file. Note the key ID and your team ID.
+2. On each environment that should send alerts, install the key:
+
+   ```bash
+   t3 push key set --key-file <file> --key-id <id> --team-id <team>
+   ```
+
+3. In the app, turn on **Device Notifications** in **Settings → Notifications**. Each connected environment shows **Ready** once it can send alerts to this device.
+
+An environment shows **Server has no APNs key** until step 2 is done on it. Turning the switch off, or removing a connected environment from the app, stops its alerts.

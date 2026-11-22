@@ -122,7 +122,7 @@ With a paid Apple Developer team, build under your own bundle identifier and tea
 build keeps the widget and share extensions and the push entitlement. It leaves out T3's associated
 domains and native Sign in with Apple, and it receives alerts straight from your environments
 through APNs instead of T3 Connect. See
-[self-built iOS app](../../docs/user/mobile-notifications.md#self-built-ios-app) for the server side.
+[self-built iOS app](../../docs/user/remote-access.md#self-built-ios-app) for the server side.
 
 ```bash
 T3CODE_IOS_BUNDLE_ID=com.example.t3code \
