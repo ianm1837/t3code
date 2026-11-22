@@ -5,6 +5,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { type SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
+import { PushAlertPreferences } from "@t3tools/contracts/pushDevices";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -144,6 +145,7 @@ export interface Preferences {
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   readonly notificationsOnlyWhenNeeded?: boolean;
   readonly directPushEnabled?: boolean;
+  readonly directPushAlerts?: PushAlertPreferences;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -264,6 +266,7 @@ export class MobilePreferencesStore extends Context.Service<
 const isReadAloudSettings = Schema.is(ReadAloudSettings);
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
 const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
+const isPushAlertPreferences = Schema.is(PushAlertPreferences);
 
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
@@ -279,6 +282,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     liveActivitiesEnabled?: boolean;
     notificationsOnlyWhenNeeded?: boolean;
     directPushEnabled?: boolean;
+    directPushAlerts?: PushAlertPreferences;
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -385,6 +389,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.directPushEnabled === "boolean") {
     preferences.directPushEnabled = parsed.directPushEnabled;
+  }
+  if (isPushAlertPreferences(parsed.directPushAlerts)) {
+    preferences.directPushAlerts = parsed.directPushAlerts;
   }
   if (
     typeof parsed.themeId === "string" &&
