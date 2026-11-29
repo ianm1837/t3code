@@ -5,6 +5,7 @@ import {
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -21,6 +22,7 @@ import {
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
+export const CLAUDE_LOGIN_RECHECK_MS = 30 * 60 * 1000;
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;
 
@@ -91,6 +93,26 @@ const encodeStoredUsageLimits = Schema.encodeEffect(
   Schema.fromJsonString(ServerProviderUsageLimits),
 );
 
+const withoutExpiredWindows = ({
+  limits,
+  now,
+}: {
+  readonly limits: ServerProviderUsageLimits | undefined;
+  readonly now: number;
+}): ServerProviderUsageLimits | undefined => {
+  if (limits === undefined) return undefined;
+  const windows = limits.windows.filter(
+    (window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now,
+  );
+  if (windows.length === 0) return undefined;
+  return windows.length === limits.windows.length ? limits : { ...limits, windows };
+};
+
+export interface ClaudeLoginReadingAttempt {
+  readonly update: ProviderUsageLimitsUpdate | undefined;
+  readonly retryAfterMs: number | undefined;
+}
+
 export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits")(function* (
   file: string,
 ) {
@@ -101,6 +123,7 @@ export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits"
     Effect.orElseSucceed(() => undefined),
   );
   const reading = yield* SynchronizedRef.make<ServerProviderUsageLimits | undefined>(stored);
+  const nextAttemptAt = yield* SynchronizedRef.make(0);
   const save = (limits: ServerProviderUsageLimits) =>
     encodeStoredUsageLimits(limits).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: file, contents })),
@@ -108,20 +131,60 @@ export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits"
       Effect.provideService(Path.Path, path),
       Effect.ignore({ log: true }),
     );
-  return {
-    record: (update: ProviderUsageLimitsUpdate & { readonly checkedAt: string }) =>
-      SynchronizedRef.updateEffect(reading, (previous) => {
-        const next = applyUsageLimitsUpdate({
-          previous: previous ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
-          update,
-          checkedAt: update.checkedAt,
-        });
-        return next === undefined || next === previous
-          ? Effect.succeed(next)
-          : save(next).pipe(Effect.as(next));
+  const store = ({
+    update,
+    touch,
+  }: {
+    readonly update: ProviderUsageLimitsUpdate & { readonly checkedAt: string };
+    readonly touch: boolean;
+  }) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        SynchronizedRef.updateEffect(reading, (saved) => {
+          const previous = withoutExpiredWindows({ limits: saved, now });
+          const merged = applyUsageLimitsUpdate({
+            previous: previous ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
+            update,
+            checkedAt: update.checkedAt,
+          });
+          const next =
+            touch && merged !== undefined && merged.checkedAt !== update.checkedAt
+              ? { ...merged, checkedAt: update.checkedAt }
+              : merged;
+          return next === undefined || next === saved
+            ? Effect.succeed(next)
+            : save(next).pipe(Effect.as(next));
+        }),
+      ),
+    );
+  const record = (update: ProviderUsageLimitsUpdate & { readonly checkedAt: string }) =>
+    store({ update, touch: false });
+  const current = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    SynchronizedRef.get(reading).pipe(
+      Effect.map((limits) => withoutExpiredWindows({ limits, now })),
+    ),
+  );
+  const refreshIfStale = (read: Effect.Effect<ClaudeLoginReadingAttempt | undefined>) =>
+    SynchronizedRef.modifyEffect(nextAttemptAt, (allowedAt) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const limits = yield* current;
+        const fresh =
+          limits !== undefined && now - Date.parse(limits.checkedAt) < CLAUDE_LOGIN_RECHECK_MS;
+        if (fresh || now < allowedAt) return [undefined, allowedAt] as const;
+        const attempt = yield* read;
+        if (attempt === undefined) return [undefined, allowedAt] as const;
+        const retryAt = now + Math.max(CLAUDE_LOGIN_RECHECK_MS, attempt.retryAfterMs ?? 0);
+        if (attempt.update === undefined) return [undefined, retryAt] as const;
+        const update = {
+          ...attempt.update,
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+        };
+        yield* store({ update, touch: true });
+        return [update, retryAt] as const;
       }),
-    current: SynchronizedRef.get(reading),
-  };
+    );
+  return { record, current, refreshIfStale };
 });
 
 const SCOPED_WINDOW_PREFIX = "seven_day_";
@@ -258,6 +321,20 @@ function readUnifiedWindows(info: SDKRateLimitInfo): ServerProviderUsageWindow[]
       makeWindow(id, window.utilization * 100, isoFromEpochSeconds(window.resetsAt)),
     ),
   );
+}
+
+const UNIFIED_HEADER_WINDOWS = { "5h": "five_hour", "7d": "seven_day" } as const;
+
+export function claudeRateLimitHeadersToUpdate(
+  headers: Readonly<Record<string, string | undefined>>,
+): ProviderUsageLimitsUpdate | undefined {
+  const windows = Object.entries(UNIFIED_HEADER_WINDOWS).flatMap(([suffix, id]) => {
+    const utilization = Number(headers[`anthropic-ratelimit-unified-${suffix}-utilization`] ?? NaN);
+    if (!Number.isFinite(utilization)) return [];
+    const reset = Number(headers[`anthropic-ratelimit-unified-${suffix}-reset`] ?? NaN);
+    return [makeWindow(id, utilization * 100, isoFromEpochSeconds(reset))];
+  });
+  return windows.length > 0 ? { windows } : undefined;
 }
 
 /** Stream utilization is 0-1. Drop unnamed overage buckets until probed to avoid unreconcilable rows. */
