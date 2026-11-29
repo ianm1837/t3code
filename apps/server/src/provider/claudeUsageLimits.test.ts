@@ -3,9 +3,12 @@ import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  claudeRateLimitHeadersToUpdate,
   claudeRateLimitEventToUpdate,
   claudeReadingAsOf,
   claudeUsageResponseToLimits,
@@ -252,6 +255,92 @@ effectIt.layer(NodeServices.layer)("makeClaudeLoginUsageLimits", (it) => {
     }),
   );
 
+  it.effect("drops windows whose reset has passed, also after a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const file = path.join(yield* fs.makeTempDirectoryScoped(), "login.json");
+      const login = yield* makeClaudeLoginUsageLimits(file);
+      const weekly = {
+        id: "seven_day",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: 7,
+        resetsAt: "1970-01-03T00:00:00.000Z",
+      } as const;
+      const sessionWindow = { ...session, resetsAt: "1970-01-01T05:00:00.000Z" } as const;
+      yield* login.record({
+        checkedAt: "1970-01-01T00:00:00.000Z",
+        windows: [sessionWindow, weekly],
+      });
+
+      yield* TestClock.setTime(Date.parse("1970-01-01T06:00:00.000Z"));
+      expect((yield* login.current)?.windows).toEqual([weekly]);
+      expect((yield* (yield* makeClaudeLoginUsageLimits(file)).current)?.windows).toEqual([weekly]);
+
+      yield* TestClock.setTime(Date.parse("1970-01-03T00:00:00.000Z"));
+      expect(yield* login.current).toBeUndefined();
+      expect(yield* (yield* makeClaudeLoginUsageLimits(file)).current).toBeUndefined();
+    }),
+  );
+
+  it.effect("takes a missing or old reading at most once per 30 minutes per login", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const file = path.join(yield* fs.makeTempDirectoryScoped(), "login.json");
+      const login = yield* makeClaudeLoginUsageLimits(file);
+      const reads = yield* Ref.make(0);
+      const answer = yield* Ref.make<{ retryAfterMs: number | undefined } | undefined>({
+        retryAfterMs: undefined,
+      });
+      const read = Ref.update(reads, (count) => count + 1).pipe(
+        Effect.andThen(Ref.get(answer)),
+        Effect.map((attempt) =>
+          attempt === undefined
+            ? undefined
+            : {
+                update: attempt.retryAfterMs === undefined ? { windows: [session] } : undefined,
+                retryAfterMs: attempt.retryAfterMs,
+              },
+        ),
+      );
+      const minutes = (count: number) => TestClock.adjust(`${count} minutes`);
+
+      yield* TestClock.setTime(Date.parse("1970-01-02T00:00:00.000Z"));
+      expect(yield* login.refreshIfStale(read)).toEqual({
+        checkedAt: "1970-01-02T00:00:00.000Z",
+        windows: [session],
+      });
+      expect(yield* login.current).toEqual({
+        checkedAt: "1970-01-02T00:00:00.000Z",
+        windows: [session],
+      });
+      yield* minutes(29);
+      expect(yield* login.refreshIfStale(read)).toBeUndefined();
+      expect(yield* Ref.get(reads)).toBe(1);
+
+      yield* minutes(2);
+      yield* Ref.set(answer, { retryAfterMs: 2 * 60 * 60 * 1000 });
+      expect(yield* login.refreshIfStale(read)).toBeUndefined();
+      expect(yield* Ref.get(reads)).toBe(2);
+      yield* minutes(90);
+      expect(yield* login.refreshIfStale(read)).toBeUndefined();
+      expect(yield* Ref.get(reads)).toBe(2);
+
+      yield* minutes(31);
+      yield* Ref.set(answer, undefined);
+      expect(yield* login.refreshIfStale(read)).toBeUndefined();
+      expect(yield* login.refreshIfStale(read)).toBeUndefined();
+      expect(yield* Ref.get(reads)).toBe(4);
+
+      yield* Ref.set(answer, { retryAfterMs: undefined });
+      expect((yield* login.refreshIfStale(read))?.checkedAt).toBe("1970-01-02T02:32:00.000Z");
+      expect((yield* login.current)?.checkedAt).toBe("1970-01-02T02:32:00.000Z");
+      expect(yield* Ref.get(reads)).toBe(5);
+    }),
+  );
+
   it.effect("starts empty from an unreadable file and keeps recording when it cannot save", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -269,6 +358,40 @@ effectIt.layer(NodeServices.layer)("makeClaudeLoginUsageLimits", (it) => {
       expect(yield* unsaved.current).toEqual({ checkedAt, windows: [session] });
     }),
   );
+});
+
+describe("claudeRateLimitHeadersToUpdate", () => {
+  it("reads the unified 5h and 7d windows from message response headers", () => {
+    expect(
+      claudeRateLimitHeadersToUpdate({
+        "anthropic-ratelimit-unified-5h-utilization": "0.25",
+        "anthropic-ratelimit-unified-5h-reset": "1796223600",
+        "anthropic-ratelimit-unified-7d-utilization": "0.48",
+        "anthropic-ratelimit-unified-status": "allowed",
+      }),
+    ).toEqual({
+      windows: [
+        {
+          id: "five_hour",
+          kind: "session",
+          label: "Session",
+          windowDurationMins: 300,
+          usedPercent: 25,
+          resetsAt: "2026-12-02T15:00:00.000Z",
+        },
+        {
+          id: "seven_day",
+          kind: "weekly",
+          label: "Weekly",
+          windowDurationMins: 10080,
+          usedPercent: 48,
+        },
+      ],
+    });
+    expect(
+      claudeRateLimitHeadersToUpdate({ "anthropic-ratelimit-unified-status": "allowed" }),
+    ).toBe(undefined);
+  });
 });
 
 describe("claudeReadingAsOf", () => {
