@@ -8,11 +8,14 @@ import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type ClaudeScopedLimitNames,
   claudeRateLimitHeadersToUpdate,
   claudeRateLimitEventToUpdate,
   claudeReadingAsOf,
   claudeUsageResponseToLimits,
   makeClaudeLoginUsageLimits,
+  readClaudeOverageIncludedModel,
+  recordClaudeUsageResponse,
 } from "./claudeUsageLimits.ts";
 
 const checkedAt = "2026-07-18T10:00:00.000Z";
@@ -578,38 +581,140 @@ effectIt.layer(NodeServices.layer)("makeClaudeLoginUsageLimits", (it) => {
   );
 });
 
+const fableWeekly = (usedPercent: number) => ({
+  id: "seven_day_fable",
+  kind: "weekly",
+  label: "Weekly · Fable",
+  windowDurationMins: 10080,
+  usedPercent,
+  resetsAt: "2026-12-02T15:00:00.000Z",
+});
+
 describe("claudeRateLimitHeadersToUpdate", () => {
-  it("reads the unified 5h and 7d windows from message response headers", () => {
-    expect(
-      claudeRateLimitHeadersToUpdate({
-        "anthropic-ratelimit-unified-5h-utilization": "0.25",
-        "anthropic-ratelimit-unified-5h-reset": "1796223600",
-        "anthropic-ratelimit-unified-7d-utilization": "0.48",
-        "anthropic-ratelimit-unified-status": "allowed",
-      }),
-    ).toEqual({
-      windows: [
-        {
-          id: "five_hour",
-          kind: "session",
-          label: "Session",
-          windowDurationMins: 300,
-          usedPercent: 25,
-          resetsAt: "2026-12-02T15:00:00.000Z",
-        },
-        {
-          id: "seven_day",
-          kind: "weekly",
-          label: "Weekly",
-          windowDurationMins: 10080,
-          usedPercent: 48,
-        },
-      ],
+  it("reads the unified 5h, 7d and Fable windows from message response headers", () => {
+    const headers = {
+      "anthropic-ratelimit-unified-5h-utilization": "0.25",
+      "anthropic-ratelimit-unified-5h-reset": "1796223600",
+      "anthropic-ratelimit-unified-7d-utilization": "0.48",
+      "anthropic-ratelimit-unified-7d_oi-utilization": "0.01",
+      "anthropic-ratelimit-unified-7d_oi-reset": "1796223600",
+      "anthropic-ratelimit-unified-status": "allowed",
+    };
+    const shared = [
+      {
+        id: "five_hour",
+        kind: "session",
+        label: "Session",
+        windowDurationMins: 300,
+        usedPercent: 25,
+        resetsAt: "2026-12-02T15:00:00.000Z",
+      },
+      {
+        id: "seven_day",
+        kind: "weekly",
+        label: "Weekly",
+        windowDurationMins: 10080,
+        usedPercent: 48,
+      },
+    ];
+    expect(claudeRateLimitHeadersToUpdate({ headers, overageIncluded: "Fable" })).toEqual({
+      windows: [...shared, fableWeekly(1)],
+    });
+    expect(claudeRateLimitHeadersToUpdate({ headers, overageIncluded: undefined })).toEqual({
+      windows: shared,
     });
     expect(
-      claudeRateLimitHeadersToUpdate({ "anthropic-ratelimit-unified-status": "allowed" }),
+      claudeRateLimitHeadersToUpdate({
+        headers: { "anthropic-ratelimit-unified-status": "allowed" },
+        overageIncluded: "Fable",
+      }),
     ).toBe(undefined);
   });
+});
+
+describe("Fable weekly window from rate-limit events", () => {
+  const event = {
+    status: "allowed",
+    ...({
+      unifiedWindows: {
+        seven_day: { utilization: 0.43, resetsAt: 1796223600, status: "allowed" },
+        seven_day_overage_included: { utilization: 0.01, resetsAt: 1796223600, status: "allowed" },
+      },
+    } as object),
+  } as const;
+  const allowlisted = { overageIncluded: undefined, overageIncludedAllowlisted: "Fable" };
+
+  it("maps seven_day_overage_included to the same window the usage endpoint names", () => {
+    const endpointIds = claudeUsageResponseToLimits({
+      checkedAt,
+      response: {
+        rate_limits_available: true,
+        rate_limits: {
+          ...({
+            model_scoped: [{ display_name: "Fable", utilization: 1, resets_at: null }],
+          } as object),
+        },
+      },
+    }).limits.windows.map((window) => window.id);
+
+    const update = claudeRateLimitEventToUpdate(event, allowlisted);
+    expect(update?.windows.map((window) => window.id)).toEqual(["seven_day", ...endpointIds]);
+    expect(update?.windows[1]).toEqual(fableWeekly(1));
+    expect(claudeRateLimitEventToUpdate(event, { overageIncluded: "Fable" })?.windows[1]).toEqual(
+      fableWeekly(1),
+    );
+    expect(
+      claudeRateLimitEventToUpdate(event, noNames)?.windows.map((window) => window.id),
+    ).toEqual(["seven_day"]);
+  });
+
+  it("keeps a top-level overage event when only the allowlist names the model", () => {
+    expect(
+      claudeRateLimitEventToUpdate(
+        {
+          status: "allowed",
+          rateLimitType: "seven_day_overage_included" as never,
+          utilization: 0.4,
+          resetsAt: 1796223600,
+        },
+        allowlisted,
+      ),
+    ).toEqual({ windows: [fableWeekly(40)] });
+  });
+});
+
+effectIt.layer(NodeServices.layer)("Fable weekly window name", (it) => {
+  it.effect("names it from the shared config's allowlist and keeps that name past get_usage", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = path.join(yield* fs.makeTempDirectoryScoped(), ".claude.json");
+      expect(yield* readClaudeOverageIncludedModel(config)).toBeUndefined();
+      yield* fs.writeFileString(
+        config,
+        JSON.stringify({
+          cachedGrowthBookFeatures: {
+            tengu_usage_overage_included_models: ["Fable", "Fable 5", "Fable 5.2", "Mythos 5.2"],
+          },
+        }),
+      );
+      const name = yield* readClaudeOverageIncludedModel(config);
+      expect(name).toBe("Fable");
+
+      const names = yield* Ref.make<ClaudeScopedLimitNames>({
+        overageIncluded: undefined,
+        overageIncludedAllowlisted: name,
+      });
+      yield* recordClaudeUsageResponse(names, {
+        checkedAt,
+        response: { rate_limits_available: true, rate_limits: {} },
+      });
+      expect(yield* Ref.get(names)).toEqual({
+        overageIncluded: undefined,
+        overageIncludedAllowlisted: "Fable",
+      });
+    }),
+  );
 });
 
 describe("claudeReadingAsOf", () => {
