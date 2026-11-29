@@ -11,6 +11,7 @@ import {
   displayLimitWindows,
   paceRemainingPercent,
   remainingPercent,
+  unreportedPoolAccounts,
   usageLimitDisplayPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -32,6 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { cn } from "../../lib/cn";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
@@ -208,6 +210,7 @@ function PoolWindowCard({
   const inlineReset = wide && segmentWidth >= 150;
   const inlineName = wide && segmentWidth >= 220;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
+  const unreported = unreportedPoolAccounts(pool);
   const openAccount = (account: LimitAccount) =>
     navigation.navigate("SettingsUsageAccount", {
       accountKey: account.key,
@@ -247,6 +250,14 @@ function PoolWindowCard({
         ) : null}
       </View>
       {description ? <Text className="text-xs text-foreground-muted">{description}</Text> : null}
+      {unreported.length > 0 ? (
+        <Text className="text-xs tabular-nums text-foreground-muted">
+          {gt("Across {reported} of {total} accounts", {
+            reported: pool.members.length,
+            total: pool.members.length + unreported.length,
+          })}
+        </Text>
+      ) : null}
       {nextRefill ? (
         <Text className="text-xs tabular-nums text-foreground-muted">
           {refillLabel(nextRefill.member.window, now, nextRefill.restoresPercent, m)}
@@ -264,8 +275,18 @@ function PoolWindowCard({
           return (
             <View
               key={member.account.key}
-              className={wide ? "h-9 min-w-0 flex-1" : "h-7 min-w-0 flex-1"}
-            />
+              className={cn(
+                wide ? "h-9 min-w-0 flex-1" : "h-7 min-w-0 flex-1",
+                unreported.includes(member.account) &&
+                  "items-center justify-center overflow-hidden rounded-md border border-dashed border-border px-1",
+              )}
+            >
+              {unreported.includes(member.account) ? (
+                <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                  {gt("No reading", { $context: "an account reported no usage for this window" })}
+                </Text>
+              ) : null}
+            </View>
           );
         const { account, window } = member;
         const remaining = remainingPercent(window);
