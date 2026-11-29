@@ -29,6 +29,7 @@ import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGenerat
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
+import * as ProcessRunner from "../../processRunner.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -45,8 +46,11 @@ import {
   recordClaudeUsageResponse,
 } from "../claudeUsageLimits.ts";
 import {
+  type ClaudeKeychainRunner,
   type ClaudeLoginAccount,
+  claudeKeychainItem,
   claudeLoginAccount,
+  makeClaudeKeychainToken,
   claudeLoginTokenUsable,
   claudeUnverifiedLoginFingerprint,
   makeClaudeLoginIdentity,
@@ -258,7 +262,41 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         )
       : undefined;
     const credentialsDir = secureStorageDir ?? configDir;
-    const loginIdentity = yield* makeClaudeLoginIdentity({ credentialsDir, accountConfigPath });
+    const processRunner = yield* ProcessRunner.make().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const runKeychain: ClaudeKeychainRunner = ({ args }) =>
+      processRunner
+        .run({
+          command: "security",
+          args,
+          timeout: "5 seconds",
+          timeoutBehavior: "timedOutResult",
+          maxOutputBytes: 64 * 1024,
+          outputMode: "truncate",
+        })
+        .pipe(
+          Effect.map(({ code, stdout, timedOut }) => ({ code, stdout, timedOut })),
+          Effect.orElseSucceed(() => undefined),
+        );
+    const keychainToken =
+      secureStorageDir && (yield* HostProcess.Platform) === "darwin"
+        ? yield* makeClaudeKeychainToken({
+            ...(yield* claudeKeychainItem({
+              secureStorageDir: processEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? secureStorageDir,
+              user: processEnv.USER || (yield* HostProcess.Username) || undefined,
+            }).pipe(Effect.provideService(Digest.Digest, digest))),
+            run: runKeychain,
+          })
+        : undefined;
+    const readLoginToken = (keychainToken ?? readClaudeLoginToken(credentialsDir)).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    const loginIdentity = yield* makeClaudeLoginIdentity({
+      readToken: readLoginToken,
+      accountConfigPath,
+    });
     const unverifiedAccount = yield* Effect.cached(
       fileSystem.readFileString(environmentIdPath).pipe(
         Effect.map((environmentId) => environmentId.trim() || stateDir),
@@ -298,7 +336,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const readLoginHeaders = Effect.fn("ClaudeDriver.readLoginHeaders")(
       function* (version: string | undefined) {
         if (!secureStorageDir || !version || !(yield* usageAccess)) return undefined;
-        const token = yield* readClaudeLoginToken(secureStorageDir);
+        const token = yield* readLoginToken;
         if (!token || !claudeLoginTokenUsable({ token, now: yield* Clock.currentTimeMillis })) {
           return undefined;
         }
