@@ -60,11 +60,38 @@ const decodeUnifiedWindow = Schema.decodeUnknownOption(
 
 export interface ClaudeScopedLimitNames {
   readonly overageIncluded: string | undefined;
+  readonly overageIncludedAllowlisted?: string | undefined;
 }
 
 export const makeClaudeScopedLimitNames = Ref.make<ClaudeScopedLimitNames>({
   overageIncluded: undefined,
 });
+
+export const claudeOverageIncludedName = (names: ClaudeScopedLimitNames) =>
+  names.overageIncluded ?? names.overageIncludedAllowlisted;
+
+const OverageAllowlistConfig = Schema.Struct({
+  cachedGrowthBookFeatures: Schema.optional(
+    Schema.Struct({
+      tengu_usage_overage_included_models: Schema.optional(Schema.Array(Schema.Unknown)),
+    }),
+  ),
+});
+const decodeOverageAllowlistConfig = Schema.decodeEffect(
+  Schema.fromJsonString(OverageAllowlistConfig),
+);
+
+export const readClaudeOverageIncludedModel = Effect.fn("readClaudeOverageIncludedModel")(
+  function* (accountConfigPath: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* fs.readFileString(accountConfigPath).pipe(
+      Effect.flatMap(decodeOverageAllowlistConfig),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const first = config?.cachedGrowthBookFeatures?.tengu_usage_overage_included_models?.[0];
+    return typeof first === "string" && first.trim() ? first.trim() : undefined;
+  },
+);
 
 export function claudeReadingAsOf({
   checkedAt,
@@ -376,27 +403,69 @@ function makeWindow(
   };
 }
 
-function readUnifiedWindows(info: SDKRateLimitInfo): ServerProviderUsageWindow[] {
+function readUnifiedWindows({
+  info,
+  overageIncluded,
+}: {
+  readonly info: SDKRateLimitInfo;
+  readonly overageIncluded: string | undefined;
+}): ServerProviderUsageWindow[] {
   const unified = (info as { readonly unifiedWindows?: unknown }).unifiedWindows;
   if (typeof unified !== "object" || unified === null) return [];
-  return Object.keys(WINDOWS).flatMap((id) =>
-    Option.toArray(decodeUnifiedWindow((unified as Record<string, unknown>)[id])).map((window) =>
+  const raw = unified as Record<string, unknown>;
+  const windows = Object.keys(WINDOWS).flatMap((id) =>
+    Option.toArray(decodeUnifiedWindow(raw[id])).map((window) =>
       makeWindow(id, window.utilization * 100, isoFromEpochSeconds(window.resetsAt)),
     ),
   );
+  const overage = overageIncluded
+    ? Option.getOrUndefined(decodeUnifiedWindow(raw[OVERAGE_INCLUDED_EVENT_TYPE]))
+    : undefined;
+  return overageIncluded && overage
+    ? [
+        ...windows,
+        scopedWindow(
+          overageIncluded,
+          overage.utilization * 100,
+          isoFromEpochSeconds(overage.resetsAt),
+        ),
+      ]
+    : windows;
 }
 
 const UNIFIED_HEADER_WINDOWS = { "5h": "five_hour", "7d": "seven_day" } as const;
+const OVERAGE_INCLUDED_HEADER = "7d_oi";
 
-export function claudeRateLimitHeadersToUpdate(
-  headers: Readonly<Record<string, string | undefined>>,
-): ProviderUsageLimitsUpdate | undefined {
+const readHeaderWindow = ({
+  headers,
+  suffix,
+}: {
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly suffix: string;
+}) => {
+  const utilization = Number(headers[`anthropic-ratelimit-unified-${suffix}-utilization`] ?? NaN);
+  if (!Number.isFinite(utilization)) return undefined;
+  const reset = Number(headers[`anthropic-ratelimit-unified-${suffix}-reset`] ?? NaN);
+  return { usedPercent: utilization * 100, resetsAt: isoFromEpochSeconds(reset) };
+};
+
+export function claudeRateLimitHeadersToUpdate({
+  headers,
+  overageIncluded,
+}: {
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly overageIncluded: string | undefined;
+}): ProviderUsageLimitsUpdate | undefined {
   const windows = Object.entries(UNIFIED_HEADER_WINDOWS).flatMap(([suffix, id]) => {
-    const utilization = Number(headers[`anthropic-ratelimit-unified-${suffix}-utilization`] ?? NaN);
-    if (!Number.isFinite(utilization)) return [];
-    const reset = Number(headers[`anthropic-ratelimit-unified-${suffix}-reset`] ?? NaN);
-    return [makeWindow(id, utilization * 100, isoFromEpochSeconds(reset))];
+    const window = readHeaderWindow({ headers, suffix });
+    return window ? [makeWindow(id, window.usedPercent, window.resetsAt)] : [];
   });
+  const overage = overageIncluded
+    ? readHeaderWindow({ headers, suffix: OVERAGE_INCLUDED_HEADER })
+    : undefined;
+  if (overageIncluded && overage) {
+    windows.push(scopedWindow(overageIncluded, overage.usedPercent, overage.resetsAt));
+  }
   return windows.length > 0 ? { windows } : undefined;
 }
 
@@ -405,15 +474,20 @@ export function claudeRateLimitEventToUpdate(
   info: SDKRateLimitInfo,
   names: ClaudeScopedLimitNames,
 ): ProviderUsageLimitsUpdate | undefined {
-  const windows = readUnifiedWindows(info);
+  const overageIncluded = claudeOverageIncludedName(names);
+  const windows = readUnifiedWindows({ info, overageIncluded });
   const type: string | undefined = info.rateLimitType;
   if (type && typeof info.utilization === "number") {
     const usedPercent = info.utilization * 100;
     const resetsAt = isoFromEpochSeconds(info.resetsAt);
     if (type in WINDOWS && !windows.some((window) => window.id === type)) {
       windows.push(makeWindow(type, usedPercent, resetsAt));
-    } else if (type === OVERAGE_INCLUDED_EVENT_TYPE && names.overageIncluded) {
-      windows.push(scopedWindow(names.overageIncluded, usedPercent, resetsAt));
+    } else if (
+      type === OVERAGE_INCLUDED_EVENT_TYPE &&
+      overageIncluded &&
+      !windows.some((window) => window.id === scopedWindowId(overageIncluded))
+    ) {
+      windows.push(scopedWindow(overageIncluded, usedPercent, resetsAt));
     }
   }
   return windows.length > 0 ? { windows } : undefined;
@@ -473,5 +547,8 @@ export const recordClaudeUsageResponse = (
   input: Parameters<typeof claudeUsageResponseToLimits>[0],
 ): Effect.Effect<ServerProviderUsageLimits> => {
   const { limits, names } = claudeUsageResponseToLimits(input);
-  return Ref.set(namesRef, names).pipe(Effect.as(limits));
+  return Ref.update(namesRef, (previous) => ({
+    ...previous,
+    overageIncluded: names.overageIncluded,
+  })).pipe(Effect.as(limits));
 };

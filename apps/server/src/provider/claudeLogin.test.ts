@@ -19,6 +19,7 @@ import {
   makeClaudeKeychainToken,
   makeClaudeLoginIdentity,
   readClaudeLoginToken,
+  readClaudeRateLimitHeaders,
 } from "./claudeLogin.ts";
 
 const personal = {
@@ -349,6 +350,64 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             yield* TestClock.adjust("1 minute");
             expect(yield* readToken).toBeUndefined();
             expect(keychain.calls).toHaveLength(2);
+          }
+        }),
+    );
+
+    it.effect(
+      "reads the Fable window with a Fable message and falls back to Haiku when refused",
+      () =>
+        Effect.gen(function* () {
+          const send = (fableStatus: number) =>
+            Effect.gen(function* () {
+              const models: Array<string> = [];
+              const client = HttpClient.make((request) =>
+                Effect.sync(() => {
+                  const body =
+                    request.body._tag === "Uint8Array"
+                      ? new TextDecoder().decode(request.body.body)
+                      : "{}";
+                  const model = (JSON.parse(body) as { readonly model: string }).model;
+                  models.push(model);
+                  const fable = model === "claude-fable-5-2";
+                  return HttpClientResponse.fromWeb(
+                    request,
+                    Response.json(
+                      {},
+                      {
+                        status: fable ? fableStatus : 200,
+                        headers: fable
+                          ? {
+                              "anthropic-ratelimit-unified-7d-utilization": "0.9",
+                              "anthropic-ratelimit-unified-7d_oi-utilization": "1",
+                            }
+                          : { "anthropic-ratelimit-unified-7d-utilization": "0.52" },
+                      },
+                    ),
+                  );
+                }),
+              );
+              const { headers } = yield* readClaudeRateLimitHeaders({
+                token: "personal-token",
+                version: "2.1.330",
+              }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+              return {
+                models,
+                weekly: headers["anthropic-ratelimit-unified-7d-utilization"],
+                fable: headers["anthropic-ratelimit-unified-7d_oi-utilization"],
+              };
+            });
+          expect(yield* send(200)).toEqual({
+            models: ["claude-fable-5-2"],
+            weekly: "0.9",
+            fable: "1",
+          });
+          for (const refused of [400, 403, 404, 429]) {
+            expect(yield* send(refused)).toEqual({
+              models: ["claude-fable-5-2", "claude-haiku-5-5"],
+              weekly: "0.52",
+              fable: "1",
+            });
           }
         }),
     );

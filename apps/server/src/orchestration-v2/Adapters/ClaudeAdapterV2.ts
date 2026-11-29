@@ -244,6 +244,7 @@ import {
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
+  claudeOverageIncludedName,
   claudeRateLimitEventToUpdate,
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
@@ -6018,9 +6019,10 @@ function describeClaudeUsageLimit(
   nowMs: number,
   names: ClaudeScopedLimitNames,
 ): string {
+  const overageIncluded = claudeOverageIncludedName(names);
   const label =
-    info.rateLimitType === "seven_day_overage_included" && names.overageIncluded
-      ? `7-day ${names.overageIncluded}`
+    info.rateLimitType === "seven_day_overage_included" && overageIncluded
+      ? `7-day ${overageIncluded}`
       : info.rateLimitType
         ? CLAUDE_USAGE_LIMIT_WINDOWS[info.rateLimitType]
         : undefined;
