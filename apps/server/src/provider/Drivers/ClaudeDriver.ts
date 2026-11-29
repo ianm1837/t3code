@@ -41,7 +41,9 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import {
+  claudeOverageIncludedName,
   claudeRateLimitHeadersToUpdate,
+  readClaudeOverageIncludedModel,
   makeClaudeLoginUsageLimits,
   makeClaudeScopedLimitNames,
   recordClaudeUsageResponse,
@@ -236,6 +238,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
 
     const scopedLimitNames = yield* makeClaudeScopedLimitNames;
+    const refreshOverageAllowlist = readClaudeOverageIncludedModel(accountConfigPath).pipe(
+      Effect.flatMap((overageIncludedAllowlisted) =>
+        Ref.update(scopedLimitNames, (names) => ({ ...names, overageIncludedAllowlisted })),
+      ),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+    );
+    yield* refreshOverageAllowlist;
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
     const customHome =
       effectiveConfig.homePath.trim().length > 0 ||
@@ -363,7 +372,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           token: token.accessToken,
           version,
         });
-        return { update: claudeRateLimitHeadersToUpdate(headers), retryAfterMs };
+        return {
+          update: claudeRateLimitHeadersToUpdate({
+            headers,
+            overageIncluded: claudeOverageIncludedName(yield* Ref.get(scopedLimitNames)),
+          }),
+          retryAfterMs,
+        };
       },
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -485,7 +500,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((result) => result.capabilities),
     );
 
-    const checkProvider = catalogService.refreshInBackground.pipe(
+    const checkProvider = refreshOverageAllowlist.pipe(
+      Effect.andThen(catalogService.refreshInBackground),
       Effect.andThen(
         modelCatalog.pipe(
           Effect.flatMap((catalog) =>
