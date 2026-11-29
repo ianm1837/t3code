@@ -26,7 +26,7 @@ const writeLogin = Effect.gen(function* () {
     path.join(directory, ".credentials.json"),
     '{"claudeAiOauth":{"accessToken":"oauth-token"}}',
   );
-  return { configDir: directory, organizationUuid: "org-1" };
+  return { configDir: directory };
 });
 
 const respond = (status: number, body: unknown) =>
@@ -178,9 +178,10 @@ const decodeClaimBody = Schema.decodeEffect(ClaimBody);
 
 const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requestId: "r-1" }) =>
   Effect.gen(function* () {
-    const login = yield* writeLogin;
+    yield* writeLogin;
     return yield* ClaudeResetCredits.consumeClaudeResetCredit({
-      ...login,
+      accessToken: "identity-token",
+      organizationUuid: "org-1",
       version: "2.1.0",
       ...ids,
     }).pipe(
@@ -191,7 +192,7 @@ const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requ
   });
 
 effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
-  it.effect("claims the grant for the organization", () =>
+  it.effect("claims the grant for the organization with the token that confirmed it", () =>
     Effect.gen(function* () {
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
@@ -199,7 +200,7 @@ effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
           expect(request.url).toBe(
             "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits",
           );
-          expect(request.headers.authorization).toBe("Bearer oauth-token");
+          expect(request.headers.authorization).toBe("Bearer identity-token");
           const body =
             request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
           expect(yield* decodeClaimBody(body)).toEqual({
@@ -248,9 +249,8 @@ effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
 
   it.effect("sends no claim for a login whose organization is not confirmed", () =>
     Effect.gen(function* () {
-      const login = yield* writeLogin;
       const result = yield* ClaudeResetCredits.consumeClaudeResetCredit({
-        ...login,
+        accessToken: "identity-token",
         organizationUuid: undefined,
         version: "2.1.0",
         grantId: "grant_a",

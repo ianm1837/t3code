@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import {
@@ -86,89 +87,151 @@ export function claudeReadingAsOf({
     .replace(/\u202f/g, " ");
 }
 
-const decodeStoredUsageLimits = Schema.decodeEffect(
-  Schema.fromJsonString(ServerProviderUsageLimits),
-);
-const encodeStoredUsageLimits = Schema.encodeEffect(
-  Schema.fromJsonString(ServerProviderUsageLimits),
-);
+const StoredLoginReading = Schema.Struct({
+  ...ServerProviderUsageLimits.fields,
+  windowsReadAt: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+type StoredLoginReading = typeof StoredLoginReading.Type;
+const decodeStoredReading = Schema.decodeEffect(Schema.fromJsonString(StoredLoginReading));
+const encodeStoredReading = Schema.encodeEffect(Schema.fromJsonString(StoredLoginReading));
 
-const withoutExpiredWindows = ({
-  limits,
+const earliest = (times: ReadonlyArray<string>) =>
+  times.reduce((first, time) => (Date.parse(time) < Date.parse(first) ? time : first));
+
+const liveReading = ({
+  stored,
   now,
+  credentialFingerprint,
 }: {
-  readonly limits: ServerProviderUsageLimits | undefined;
+  readonly stored: StoredLoginReading | undefined;
   readonly now: number;
-}): ServerProviderUsageLimits | undefined => {
-  if (limits === undefined) return undefined;
-  const windows = limits.windows.filter(
+  readonly credentialFingerprint: string | undefined;
+}): StoredLoginReading | undefined => {
+  if (stored === undefined) return undefined;
+  if (
+    credentialFingerprint !== undefined &&
+    stored.credentialFingerprint !== undefined &&
+    stored.credentialFingerprint !== credentialFingerprint
+  ) {
+    return undefined;
+  }
+  const windows = stored.windows.filter(
     (window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now,
   );
   if (windows.length === 0) return undefined;
-  return windows.length === limits.windows.length ? limits : { ...limits, windows };
+  const windowsReadAt = Object.fromEntries(
+    windows.map((window) => [window.id, stored.windowsReadAt?.[window.id] ?? stored.checkedAt]),
+  );
+  return {
+    ...stored,
+    windows,
+    windowsReadAt,
+    checkedAt: earliest(Object.values(windowsReadAt)),
+  };
 };
+
+const publicReading = ({ windowsReadAt: _windowsReadAt, ...limits }: StoredLoginReading) =>
+  limits satisfies ServerProviderUsageLimits;
 
 export interface ClaudeLoginReadingAttempt {
   readonly update: ProviderUsageLimitsUpdate | undefined;
   readonly retryAfterMs: number | undefined;
 }
 
+interface SharedLoginReading {
+  readonly reading: SynchronizedRef.SynchronizedRef<StoredLoginReading | undefined>;
+  readonly nextAttemptAt: SynchronizedRef.SynchronizedRef<number>;
+}
+
+const sharedReadingsLock = Semaphore.makeUnsafe(1);
+const sharedReadings = new Map<string, SharedLoginReading>();
+
 export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits")(function* (
   file: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const stored = yield* fs.readFileString(file).pipe(
-    Effect.flatMap(decodeStoredUsageLimits),
-    Effect.orElseSucceed(() => undefined),
+  const { reading, nextAttemptAt } = yield* sharedReadingsLock.withPermits(1)(
+    Effect.gen(function* () {
+      const existing = sharedReadings.get(file);
+      if (existing) return existing;
+      const stored = yield* fs.readFileString(file).pipe(
+        Effect.flatMap(decodeStoredReading),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const created = {
+        reading: yield* SynchronizedRef.make<StoredLoginReading | undefined>(stored),
+        nextAttemptAt: yield* SynchronizedRef.make(0),
+      };
+      sharedReadings.set(file, created);
+      return created;
+    }),
   );
-  const reading = yield* SynchronizedRef.make<ServerProviderUsageLimits | undefined>(stored);
-  const nextAttemptAt = yield* SynchronizedRef.make(0);
-  const save = (limits: ServerProviderUsageLimits) =>
-    encodeStoredUsageLimits(limits).pipe(
+  const save = (limits: StoredLoginReading) =>
+    encodeStoredReading(limits).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: file, contents })),
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
       Effect.ignore({ log: true }),
     );
-  const store = ({
+  const record = ({
     update,
-    touch,
+    credentialFingerprint,
   }: {
     readonly update: ProviderUsageLimitsUpdate & { readonly checkedAt: string };
-    readonly touch: boolean;
+    readonly credentialFingerprint: string | undefined;
   }) =>
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((now) =>
         SynchronizedRef.updateEffect(reading, (saved) => {
-          const previous = withoutExpiredWindows({ limits: saved, now });
-          const merged = applyUsageLimitsUpdate({
-            previous: previous ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
-            update,
+          const live = liveReading({ stored: saved, now, credentialFingerprint });
+          const merged =
+            applyUsageLimitsUpdate({
+              previous: live
+                ? publicReading(live)
+                : makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
+              update,
+              checkedAt: update.checkedAt,
+            }) ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] });
+          const windowsReadAt = {
+            ...live?.windowsReadAt,
+            ...Object.fromEntries(update.windows.map((window) => [window.id, update.checkedAt])),
+          };
+          const fingerprint = credentialFingerprint ?? live?.credentialFingerprint;
+          const next: StoredLoginReading = {
+            ...merged,
             checkedAt: update.checkedAt,
-          });
-          const next =
-            touch && merged !== undefined && merged.checkedAt !== update.checkedAt
-              ? { ...merged, checkedAt: update.checkedAt }
-              : merged;
-          return next === undefined || next === saved
-            ? Effect.succeed(next)
-            : save(next).pipe(Effect.as(next));
+            windowsReadAt,
+            ...(fingerprint ? { credentialFingerprint: fingerprint } : {}),
+          };
+          return save(next).pipe(Effect.as(next));
         }),
       ),
     );
-  const record = (update: ProviderUsageLimitsUpdate & { readonly checkedAt: string }) =>
-    store({ update, touch: false });
-  const current = Effect.flatMap(Clock.currentTimeMillis, (now) =>
-    SynchronizedRef.get(reading).pipe(
-      Effect.map((limits) => withoutExpiredWindows({ limits, now })),
-    ),
-  );
-  const refreshIfStale = (read: Effect.Effect<ClaudeLoginReadingAttempt | undefined>) =>
+  const current = ({
+    credentialFingerprint,
+  }: {
+    readonly credentialFingerprint: string | undefined;
+  }) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      SynchronizedRef.get(reading).pipe(
+        Effect.map((stored) => {
+          const live = liveReading({ stored, now, credentialFingerprint });
+          return live ? publicReading(live) : undefined;
+        }),
+      ),
+    );
+  const refreshIfStale = ({
+    read,
+    credentialFingerprint,
+  }: {
+    readonly read: Effect.Effect<ClaudeLoginReadingAttempt | undefined>;
+    readonly credentialFingerprint: string | undefined;
+  }) =>
     SynchronizedRef.modifyEffect(nextAttemptAt, (allowedAt) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const limits = yield* current;
+        const limits = yield* current({ credentialFingerprint });
         const fresh =
           limits !== undefined && now - Date.parse(limits.checkedAt) < CLAUDE_LOGIN_RECHECK_MS;
         if (fresh || now < allowedAt) return [undefined, allowedAt] as const;
@@ -180,7 +243,7 @@ export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits"
           ...attempt.update,
           checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
         };
-        yield* store({ update, touch: true });
+        yield* record({ update, credentialFingerprint });
         return [update, retryAt] as const;
       }),
     );

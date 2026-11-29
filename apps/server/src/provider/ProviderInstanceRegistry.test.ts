@@ -44,6 +44,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
+import { ClaudeKeychain, claudeKeychainItem } from "./claudeLogin.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
@@ -1116,7 +1117,26 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         homePath: fixtures.claudeHomePath,
       }),
     });
-    return { client, requests, instance };
+    const keychain = Effect.fnUntraced(function* (found: boolean) {
+      const tokens = new Map<string, string>();
+      for (const [itemDir, accessToken] of [
+        [fixtures.claudeHomePath, "work-token"],
+        [storageDir, "personal-token"],
+      ] as const) {
+        const item = yield* claudeKeychainItem({ storageDir: itemDir, user: undefined });
+        tokens.set(
+          item.service,
+          JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: 4_102_444_800_000 } }),
+        );
+      }
+      return ({ args }: { readonly args: ReadonlyArray<string> }) =>
+        Effect.succeed(
+          found && tokens.has(args.at(-1) ?? "")
+            ? { code: 0, stdout: tokens.get(args.at(-1) ?? "") ?? "", timedOut: false }
+            : { code: 44, stdout: "", timedOut: false },
+        );
+    });
+    return { client, requests, instance, keychain };
   });
 
   it.live.skipIf(windowsHost)(
@@ -1160,12 +1180,39 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
 
   it.live.skipIf(windowsHost)(
+    "reads both macOS Claude logins sharing a config dir from their own Keychain items",
+    () =>
+      Effect.gen(function* () {
+        const logins = yield* makeSharedConfigLogins();
+        const work = ProviderInstanceId.make("claude_work");
+        const personal = ProviderInstanceId.make("claude_personal");
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [work]: logins.instance({ separate: false }),
+            [personal]: logins.instance({ separate: true }),
+          },
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, logins.client),
+          Effect.provideService(ClaudeKeychain, yield* logins.keychain(true)),
+        );
+        const workSnapshot = yield* (yield* registry.getInstance(work))!.snapshot.refresh;
+        const personalSnapshot = yield* (yield* registry.getInstance(personal))!.snapshot.refresh;
+        expect([workSnapshot.auth.email, personalSnapshot.auth.email]).toEqual([
+          "work@example.com",
+          "personal@example.com",
+        ]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
     "does not report the shared config's account for a default login it cannot read",
     () =>
       Effect.gen(function* () {
         const logins = yield* makeSharedConfigLogins();
         const work = ProviderInstanceId.make("claude_work");
         const personal = ProviderInstanceId.make("claude_personal");
+        const keychain = yield* logins.keychain(false);
         const emailWith = Effect.fnUntraced(function* (personalEnabled: boolean) {
           const { registry } = yield* makeProviderInstanceRegistry({
             drivers: [ClaudeDriver],
@@ -1173,7 +1220,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
               [work]: logins.instance({ separate: false }),
               [personal]: logins.instance({ separate: true, enabled: personalEnabled }),
             },
-          }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+          }).pipe(
+            Effect.provideService(HttpClient.HttpClient, logins.client),
+            Effect.provideService(ClaudeKeychain, keychain),
+          );
           const snapshot = yield* (yield* registry.getInstance(work))!.snapshot.refresh;
           return [snapshot.auth.email, snapshot.usageLimits?.credentialFingerprint !== undefined];
         });
@@ -1182,6 +1232,39 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(yield* emailWith(false)).toEqual(["test@example.com", false]);
         expect(logins.requests.filter((request) => request.includes("-token"))).toEqual([]);
       }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "names a Claude instance signed in through an environment token by that token, not the saved login",
+    () =>
+      Effect.gen(function* () {
+        const logins = yield* makeSharedConfigLogins();
+        const team = ProviderInstanceId.make("claude_team");
+        const base = logins.instance({ separate: false });
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [team]: {
+              ...base,
+              environment: [
+                { name: "CLAUDE_CODE_OAUTH_TOKEN", value: "team-token", sensitive: false },
+              ],
+            },
+          },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+        const instance = (yield* registry.getInstance(team))!;
+        const refreshed = yield* instance.snapshot.refresh;
+        yield* instance.snapshot.refreshUsage!;
+        const afterUsage = yield* instance.snapshot.getSnapshot;
+        expect([refreshed.auth.email, afterUsage.auth.email]).toEqual([
+          "test@example.com",
+          "test@example.com",
+        ]);
+        expect(afterUsage.usageLimits?.credentialFingerprint).toBeUndefined();
+        expect(
+          logins.requests.filter((request) => request.startsWith("/api/oauth/profile")),
+        ).toEqual([]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (
