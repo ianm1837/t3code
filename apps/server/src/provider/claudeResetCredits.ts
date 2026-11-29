@@ -259,7 +259,7 @@ const CLAIM_OUTCOMES = {
 /** requestId is the claim's idempotency key. */
 export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(function* (input: {
   readonly configDir: string;
-  readonly accountConfigPath: string;
+  readonly organizationUuid: string | undefined;
   readonly version: string;
   readonly grantId: string;
   readonly requestId: string;
@@ -267,14 +267,14 @@ export const consumeClaudeResetCredit = Effect.fn("consumeClaudeResetCredit")(fu
   if (!GRANT_ID.test(input.grantId) || !REQUEST_ID.test(input.requestId)) {
     return yield* new ClaudeResetCreditError({ reason: "malformedCredit" });
   }
+  const organization = input.organizationUuid?.trim();
+  if (!organization) {
+    return yield* new ClaudeResetCreditError({ reason: "accountUnreadable" });
+  }
   const token = yield* readAccessToken(input.configDir).pipe(
     Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "loginUnreadable", cause })),
   );
-  const config = yield* readJson(Config, input.accountConfigPath).pipe(
-    Effect.mapError((cause) => new ClaudeResetCreditError({ reason: "accountUnreadable", cause })),
-  );
-  const organization = config.oauthAccount?.organizationUuid?.trim();
-  if (!token || !organization) {
+  if (!token) {
     return yield* new ClaudeResetCreditError({ reason: "signedOut" });
   }
   const client = yield* HttpClient.HttpClient;
