@@ -7,6 +7,7 @@ import type {
   AcpRegistrySetProviderInput,
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
+  ProviderInstanceConfig,
   ProviderInstanceId,
   ProviderRuntimeModeLimit,
   ServerProvider,
@@ -125,6 +126,7 @@ export interface ProviderDriverCreateInput<Config> {
    * allowed. Read it on each probe: it changes without recreating the instance.
    */
   readonly usageAccess?: Effect.Effect<boolean>;
+  readonly peers?: Effect.Effect<ReadonlyArray<ProviderInstanceConfig>>;
   readonly config: Config;
 }
 

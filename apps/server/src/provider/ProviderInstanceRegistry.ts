@@ -268,6 +268,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   readonly entry: ProviderInstanceConfig;
   readonly deferSecrets: boolean;
   readonly carriedSecrets?: InstanceSecrets | undefined;
+  readonly configs: Ref.Ref<ProviderInstanceConfigMap>;
 }): Effect.fn.Return<
   | { readonly kind: "live"; readonly live: LiveEntry }
   | {
@@ -286,6 +287,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     entry,
     deferSecrets,
     carriedSecrets,
+    configs,
   } = input;
   const blocked = input.blockedReason(entry.driver);
   if (blocked !== undefined) {
@@ -388,6 +390,11 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       environment: secrets.environment,
       enabled,
       usageAccess: Effect.sync(() => usageAccess),
+      peers: Ref.get(configs).pipe(
+        Effect.map((configMap) =>
+          Object.entries(configMap).flatMap(([id, peer]) => (id === rawInstanceId ? [] : [peer])),
+        ),
+      ),
       config:
         secrets.config.length === 0
           ? typedConfig
@@ -441,13 +448,14 @@ const makeReconcile = <R>(input: {
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly blockedReason: BlockedReason;
   readonly parentScope: Scope.Scope;
+  readonly configs: Ref.Ref<ProviderInstanceConfigMap>;
 }): ((
   configMap: ProviderInstanceConfigMap,
   rebuild?: ReadonlySet<ProviderInstanceId>,
   deferSecrets?: boolean,
   carried?: ReadonlyMap<ProviderInstanceId, InstanceSecrets>,
 ) => Effect.Effect<void, never, R | SecretResolver.SecretResolver>) => {
-  const { state, driversById, blockedReason, parentScope } = input;
+  const { state, driversById, blockedReason, parentScope, configs } = input;
   return (configMap, rebuild = new Set(), deferSecrets = false, carried = new Map()) =>
     Effect.gen(function* () {
       const previousEntries = yield* Ref.get(state.entries);
@@ -557,6 +565,7 @@ const makeReconcile = <R>(input: {
           entry,
           deferSecrets,
           carriedSecrets: carried.get(instanceId),
+          configs,
         });
         if (result.kind === "live") {
           builtEntries.set(instanceId, result.live);
@@ -637,13 +646,14 @@ export const makeProviderInstanceRegistry = Effect.fn(
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
 
   const state: RegistryState = { entries, unavailable, secretsUnreadable, changes };
+  const configMapRef = yield* Ref.make(input.configMap);
   const reconcileWithR = makeReconcile({
     state,
     driversById,
     blockedReason: input.blockedReason ?? (() => undefined),
     parentScope,
+    configs: configMapRef,
   });
-  const configMapRef = yield* Ref.make(input.configMap);
   const semaphore = yield* Semaphore.make(1);
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
     (configMap) =>
