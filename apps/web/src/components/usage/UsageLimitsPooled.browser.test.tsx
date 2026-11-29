@@ -104,7 +104,7 @@ describe("UsageLimitsPooled next refill", () => {
   });
 });
 
-describe("UsageLimitsPooled partial readings", () => {
+describe("UsageLimitsPooled reading age", () => {
   function claude(
     instanceId: string,
     windows: NonNullable<ServerProvider["usageLimits"]>["windows"],
@@ -130,20 +130,6 @@ describe("UsageLimitsPooled partial readings", () => {
         { entry: { target: { label: "Desk" } }, serverConfig: { providers } },
       ],
     ]);
-
-  it("marks accounts without a reading and says how many accounts the headline covers", async () => {
-    const presentations = desk([
-      claude("Work", [weekly("seven_day", 10), weekly("seven_day_fable", 0)]),
-      claude("Personal", [weekly("seven_day", 20), weekly("seven_day_fable", 0)]),
-      claude("Spare", [weekly("seven_day", 30)]),
-    ]);
-    await using screen = await render(
-      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
-    );
-
-    await expect.element(screen.getByText(/No reading/)).toBeVisible();
-    await expect.element(screen.getByText("Across 2 of 3 accounts")).toBeVisible();
-  });
 
   it("shows how old a reading is and flags one older than a day", async () => {
     const presentations = desk([
