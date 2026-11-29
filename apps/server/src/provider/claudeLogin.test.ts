@@ -11,10 +11,14 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { expect } from "vite-plus/test";
 
 import {
+  type ClaudeKeychainResult,
   claudeAccountFingerprint,
+  claudeKeychainItem,
   claudeLoginAccount,
   claudeUnverifiedLoginFingerprint,
+  makeClaudeKeychainToken,
   makeClaudeLoginIdentity,
+  readClaudeLoginToken,
 } from "./claudeLogin.ts";
 
 const personal = {
@@ -56,11 +60,13 @@ const writeLogin = Effect.fn("writeLogin")(function* ({
   accessToken,
   expiresAt = Date.parse("1970-01-02T00:00:00.000Z"),
   accountUuid,
+  organizationUuid,
 }: {
   readonly dir: string;
   readonly accessToken: string;
   readonly expiresAt?: number;
   readonly accountUuid?: string;
+  readonly organizationUuid?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -68,10 +74,41 @@ const writeLogin = Effect.fn("writeLogin")(function* ({
   yield* fs.writeFileString(
     path.join(dir, ".credentials.json"),
     JSON.stringify({
-      claudeAiOauth: { accessToken, expiresAt, ...(accountUuid ? { accountUuid } : {}) },
+      claudeAiOauth: {
+        accessToken,
+        expiresAt,
+        ...(accountUuid ? { accountUuid } : {}),
+        ...(organizationUuid ? { organizationUuid } : {}),
+      },
     }),
   );
 });
+
+const fileIdentity = Effect.fn("fileIdentity")(function* ({
+  dir,
+  accountConfigPath,
+}: {
+  readonly dir: string;
+  readonly accountConfigPath: string;
+}) {
+  const readToken = readClaudeLoginToken(dir).pipe(
+    Effect.provideService(FileSystem.FileSystem, yield* FileSystem.FileSystem),
+    Effect.provideService(Path.Path, yield* Path.Path),
+  );
+  return yield* makeClaudeLoginIdentity({ readToken, accountConfigPath });
+});
+
+const keychainRunner = (answers: Array<ClaudeKeychainResult | undefined>) => {
+  const calls: Array<ReadonlyArray<string>> = [];
+  return {
+    calls,
+    run: ({ args }: { readonly args: ReadonlyArray<string> }) =>
+      Effect.sync(() => {
+        calls.push(args);
+        return answers.shift();
+      }),
+  };
+};
 
 effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "makeClaudeLoginIdentity",
@@ -91,7 +128,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
         yield* writeLogin({ dir, accessToken: "personal-token" });
         const server = profileServer({ "personal-token": personal, "contact-token": contact });
-        const identify = yield* makeClaudeLoginIdentity({ credentialsDir: dir, accountConfigPath });
+        const identify = yield* fileIdentity({ dir, accountConfigPath });
         const resolve = identify("2.1.330").pipe(
           Effect.provideService(HttpClient.HttpClient, server.client),
         );
@@ -130,9 +167,14 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             },
           }),
         );
-        yield* writeLogin({ dir, accessToken: "personal-token", accountUuid: personal.uuid });
+        yield* writeLogin({
+          dir,
+          accessToken: "personal-token",
+          accountUuid: personal.uuid,
+          organizationUuid: personal.organization,
+        });
         const server = profileServer({});
-        const identify = yield* makeClaudeLoginIdentity({ credentialsDir: dir, accountConfigPath });
+        const identify = yield* fileIdentity({ dir, accountConfigPath });
         const resolve = identify("2.1.330").pipe(
           Effect.provideService(HttpClient.HttpClient, server.client),
         );
@@ -142,10 +184,18 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           organizationUuid: personal.organization,
         });
 
-        yield* writeLogin({ dir, accessToken: "other-token", accountUuid: contact.uuid });
+        yield* writeLogin({
+          dir,
+          accessToken: "other-token",
+          accountUuid: contact.uuid,
+          organizationUuid: contact.organization,
+        });
+        expect(yield* resolve).toBeUndefined();
+        yield* writeLogin({ dir, accessToken: "unstamped-org-token", accountUuid: personal.uuid });
         expect(yield* resolve).toBeUndefined();
         expect(server.requests).toEqual([
           "https://api.anthropic.com/api/oauth/profile other-token",
+          "https://api.anthropic.com/api/oauth/profile unstamped-org-token",
         ]);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
     );
@@ -158,7 +208,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const dir = path.join(root, "login");
         const accountConfigPath = path.join(root, ".claude.json");
         const server = profileServer({ "limited-token": "rateLimited" });
-        const identify = yield* makeClaudeLoginIdentity({ credentialsDir: dir, accountConfigPath });
+        const identify = yield* fileIdentity({ dir, accountConfigPath });
         const resolve = identify("2.1.330").pipe(
           Effect.provideService(HttpClient.HttpClient, server.client),
         );
@@ -178,25 +228,72 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
     );
 
-    it.effect("reads no token from the macOS Keychain", () =>
+    it.effect("reads a login from the Keychain item Claude Code names after its dir", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped();
-        const dir = path.join(root, "login");
-        yield* writeLogin({ dir, accessToken: "personal-token" });
+        const item = yield* claudeKeychainItem({
+          secureStorageDir: "/Users/dev/.claude-personal",
+          user: "dev",
+        });
+        expect(item).toEqual({ service: "Claude Code-credentials-402de754", account: "dev" });
+        expect(
+          (yield* claudeKeychainItem({ secureStorageDir: "/x", user: "dev user" })).account,
+        ).toBe("claude-code-user");
+
+        const secret = JSON.stringify({
+          claudeAiOauth: { accessToken: "personal-token", expiresAt: 86_400_000 },
+        });
+        const keychain = keychainRunner([
+          { code: 0, stdout: `${secret}\n`, timedOut: false },
+          { code: 0, stdout: Buffer.from(secret).toString("hex"), timedOut: false },
+        ]);
+        const readToken = yield* makeClaudeKeychainToken({ ...item, run: keychain.run });
         const server = profileServer({ "personal-token": personal });
         const identify = yield* makeClaudeLoginIdentity({
-          credentialsDir: dir,
+          readToken,
           accountConfigPath: path.join(root, ".claude.json"),
         });
         expect(
-          yield* identify("2.1.330").pipe(
+          (yield* identify("2.1.330").pipe(
             Effect.provideService(HttpClient.HttpClient, server.client),
-          ),
-        ).toBeUndefined();
-        expect(server.requests).toEqual([]);
-      }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+          ))?.email,
+        ).toBe(personal.email);
+        expect((yield* readToken)?.accessToken).toBe("personal-token");
+        expect(keychain.calls).toEqual([
+          ["find-generic-password", "-a", "dev", "-w", "-s", "Claude Code-credentials-402de754"],
+          ["find-generic-password", "-a", "dev", "-w", "-s", "Claude Code-credentials-402de754"],
+        ]);
+      }),
+    );
+
+    it.effect(
+      "stops asking the Keychain for 30 minutes after a missing, denied or stuck read",
+      () =>
+        Effect.gen(function* () {
+          for (const failure of [
+            { code: 44, stdout: "", timedOut: false },
+            { code: 51, stdout: "", timedOut: false },
+            { code: null, stdout: "", timedOut: true },
+            { code: 0, stdout: "not json", timedOut: false },
+            undefined,
+          ]) {
+            const keychain = keychainRunner([failure]);
+            const readToken = yield* makeClaudeKeychainToken({
+              service: "Claude Code-credentials-402de754",
+              account: "dev",
+              run: keychain.run,
+            });
+            expect(yield* readToken).toBeUndefined();
+            yield* TestClock.adjust("29 minutes");
+            expect(yield* readToken).toBeUndefined();
+            expect(keychain.calls).toHaveLength(1);
+            yield* TestClock.adjust("1 minute");
+            expect(yield* readToken).toBeUndefined();
+            expect(keychain.calls).toHaveLength(2);
+          }
+        }),
     );
 
     it.effect("keys one account the same everywhere and an unread login by its machine", () =>
