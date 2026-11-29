@@ -18,6 +18,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  formatReadingAge,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, use, useId, useState } from "react";
@@ -638,6 +639,10 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
   const [revealed, setRevealed] = useState(false);
   const gt = useGT();
+  const m = useMessages();
+  const readingAge = account
+    ? formatReadingAge({ checkedAt: account.limits.checkedAt, now, resolve: m })
+    : null;
   return (
     <SettingsScreen title={gt({ context: "screen title" })`Account`}>
       <ScrollView
@@ -685,6 +690,14 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   <Var>{remainingPercent(window)}</Var>% left
                 </T>
               </Text>
+              {readingAge ? (
+                <Text className="text-sm text-foreground-muted">
+                  {gt("As of {age}", {
+                    age: readingAge,
+                    $context: "how long ago the usage reading was taken",
+                  })}
+                </Text>
+              ) : null}
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>

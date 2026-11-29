@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "agora mesmo",
+  "da9b546545260dfb": "há {duration}",
   "58340a699c9ec941": "Chat paralelo",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread em ", ["machine"]],
@@ -11960,6 +11962,7 @@
   "6753deea17e91bf5": "Uso compartilhado do ChatGPT",
   "47771187e1c5bd14": "Em {reported} de {total} contas",
   "1d841041ae5438ae": "Sem leitura",
+  "b06375cc020403e2": "Leitura {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,

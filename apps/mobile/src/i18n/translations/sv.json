@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "nyss",
+  "da9b546545260dfb": "för {duration} sedan",
   "58340a699c9ec941": "Sidochatt",
   "ee478f4526b4ca8f": "Tråd",
   "e059497cb4d3306a": ["Tråd på ", ["machine"]],
@@ -11866,6 +11868,7 @@
   "6753deea17e91bf5": "Delad användning i ChatGPT",
   "47771187e1c5bd14": "Över {reported} av {total} konton",
   "1d841041ae5438ae": "Ingen avläsning",
+  "b06375cc020403e2": "Läst {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,

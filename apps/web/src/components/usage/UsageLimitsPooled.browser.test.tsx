@@ -144,4 +144,21 @@ describe("UsageLimitsPooled partial readings", () => {
     await expect.element(screen.getByText(/No reading/)).toBeVisible();
     await expect.element(screen.getByText("Across 2 of 3 accounts")).toBeVisible();
   });
+
+  it("shows how old a reading is and flags one older than a day", async () => {
+    const presentations = desk([
+      claude("Work", [weekly("seven_day", 10)], "2026-10-21T16:00:00.000Z"),
+      claude("Personal", [weekly("seven_day", 20)]),
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: /^Personal: 80% left, [^,]+$/ }))
+      .toBeInTheDocument();
+    await screen.getByRole("button", { name: /^Work: 90% left, .*, read 4d 0h ago$/ }).click();
+    await expect.element(screen.getByText("As of")).toBeVisible();
+    await expect.element(screen.getByText("4d 0h ago")).toBeVisible();
+  });
 });

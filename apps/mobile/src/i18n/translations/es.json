@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "ahora mismo",
+  "da9b546545260dfb": "hace {duration}",
   "58340a699c9ec941": "Chat lateral",
   "ee478f4526b4ca8f": "Hilo",
   "e059497cb4d3306a": ["Hilo en ", ["machine"]],
@@ -11963,6 +11965,7 @@
   "6753deea17e91bf5": "Uso compartido de ChatGPT",
   "47771187e1c5bd14": "En {reported} de {total} cuentas",
   "1d841041ae5438ae": "Sin lectura",
+  "b06375cc020403e2": "Lectura: {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,
