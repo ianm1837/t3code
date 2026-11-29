@@ -21641,6 +21641,8 @@
   "2ddc8e12899a5f25": "Utiliser le crédit",
   "c4c9c841ec93cf5c": "Relevé",
   "0e0e9bdbe41da326": "relevé {age}",
+  "60d7242ef1afe453": "Segment {index}, {name}, plafond de 0 $",
+  "dca1988e2d9eb1d2": "Segment {index}, {name}, aucun relevé",
   "1d841041ae5438ae": "Aucun relevé",
   "47771187e1c5bd14": "Sur {reported} comptes sur {total}",
   "41f3328940bf1211": ["Compte ", ["initials"]],

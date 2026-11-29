@@ -64,6 +64,10 @@ function accountHue(email: string): number {
   return Math.abs(hash) % 360;
 }
 
+function segmentName(account: LimitAccount): string {
+  return account.displayName ?? (account.email ? accountInitials(account.email) : account.driver);
+}
+
 function AccountChip({ email }: { readonly email: string }) {
   const hue = accountHue(email);
   const gt = useGT();
@@ -388,7 +392,7 @@ function SegmentTriggers({
   const readingAge = formatReadingAge({ checkedAt: account.limits.checkedAt, now, resolve: m });
   const gt = useGT();
   const segmentLabel = [
-    gt`${{ name: account.displayName ?? (account.email ? accountInitials(account.email) : account.driver) }}: ${{ remaining }}% left`,
+    gt`${{ name: segmentName(account) }}: ${{ remaining }}% left`,
     resetsIn,
     timeLeft === null ? null : gt`${{ timeLeft }}% of the window left`,
     credits
@@ -572,14 +576,18 @@ function LegendRow({
 function PlaceholderSegment({
   account,
   index,
+  label,
   children,
 }: {
   readonly account: LimitAccount;
   readonly index: number;
+  readonly label: string;
   readonly children: ReactNode;
 }) {
   return (
     <div
+      role="img"
+      aria-label={label}
       style={{ gridColumn: index, gridRow: 1 }}
       className="flex h-5 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border text-3xs whitespace-nowrap text-muted-foreground @2xl/pool:h-8 @2xl/pool:justify-start @2xl/pool:px-2 @2xl/pool:text-xs"
     >
@@ -625,6 +633,10 @@ function PoolBar({
               key={member.account.key}
               account={member.account}
               index={position + 1}
+              label={gt("Segment {index}, {name}, $0 cap", {
+                index: position + 1,
+                name: segmentName(member.account),
+              })}
             >
               {gt`$0 cap`}
             </PlaceholderSegment>
@@ -633,6 +645,10 @@ function PoolBar({
               key={member.account.key}
               account={member.account}
               index={position + 1}
+              label={gt("Segment {index}, {name}, no reading", {
+                index: position + 1,
+                name: segmentName(member.account),
+              })}
             >
               {gt({ context: "an account reported no usage for this window" })`No reading`}
             </PlaceholderSegment>

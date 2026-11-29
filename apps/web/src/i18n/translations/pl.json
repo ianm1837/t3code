@@ -23141,6 +23141,8 @@
   "2ddc8e12899a5f25": "Wykorzystaj kredyt",
   "c4c9c841ec93cf5c": "Odczyt",
   "0e0e9bdbe41da326": "odczyt {age}",
+  "60d7242ef1afe453": "Segment {index}, {name}, limit $0",
+  "dca1988e2d9eb1d2": "Segment {index}, {name}, brak odczytu",
   "1d841041ae5438ae": "Brak odczytu",
   "47771187e1c5bd14": "Z {reported} z {total} kont",
   "41f3328940bf1211": ["Konto ", ["initials"]],

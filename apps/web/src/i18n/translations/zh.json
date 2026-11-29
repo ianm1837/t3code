@@ -20079,6 +20079,8 @@
   "2ddc8e12899a5f25": "使用额度",
   "c4c9c841ec93cf5c": "读取于",
   "0e0e9bdbe41da326": "读取于{age}",
+  "60d7242ef1afe453": "分段 {index}，{name}，上限 $0",
+  "dca1988e2d9eb1d2": "分段 {index}，{name}，无读数",
   "1d841041ae5438ae": "无读数",
   "47771187e1c5bd14": "{total} 个账号中的 {reported} 个",
   "41f3328940bf1211": ["账户 ", ["initials"]],

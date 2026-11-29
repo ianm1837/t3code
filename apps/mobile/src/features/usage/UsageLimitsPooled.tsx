@@ -8,6 +8,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isStaleReading,
   paceRemainingPercent,
   remainingPercent,
   unreportedPoolAccounts,
@@ -203,6 +204,20 @@ function PoolWindowCard({
   const inlineName = wide && segmentWidth >= 220;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   const unreported = unreportedPoolAccounts({ window: pool, now });
+  const staleAge = (account: LimitAccount) =>
+    isStaleReading({ checkedAt: account.limits.checkedAt, now })
+      ? formatReadingAge({ checkedAt: account.limits.checkedAt, now, resolve: m })
+      : null;
+  const labelWithAge = ({
+    label,
+    account,
+  }: {
+    readonly label: string;
+    readonly account: LimitAccount;
+  }) => {
+    const age = staleAge(account);
+    return age ? `${label}, ${gt("read {age}", { age })}` : label;
+  };
   const openAccount = (account: LimitAccount) =>
     navigation.navigate("SettingsUsageAccount", {
       accountKey: account.key,
@@ -258,6 +273,15 @@ function PoolWindowCard({
           return (
             <View
               key={member.account.key}
+              accessible={unreported.includes(member.account)}
+              accessibilityLabel={
+                unreported.includes(member.account)
+                  ? gt("Segment {index}, {account}, no reading", {
+                      index: index + 1,
+                      account: accountName(member.account, m),
+                    })
+                  : undefined
+              }
               className={cn(
                 wide ? "h-9 min-w-0 flex-1" : "h-7 min-w-0 flex-1",
                 unreported.includes(member.account) &&
@@ -279,11 +303,13 @@ function PoolWindowCard({
           <Pressable
             key={account.key}
             accessibilityRole="button"
-            accessibilityLabel={
-              timeLeft === null
-                ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
-                : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ timeLeft }}% of the window left`
-            }
+            accessibilityLabel={labelWithAge({
+              account,
+              label:
+                timeLeft === null
+                  ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
+                  : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ timeLeft }}% of the window left`,
+            })}
             accessibilityHint={gt`Show account details`}
             onPress={() => openAccount(account)}
             className={wide ? "h-9 min-w-0 flex-1 rounded-md" : "h-7 min-w-0 flex-1 rounded-md"}
@@ -304,6 +330,13 @@ function PoolWindowCard({
                 className="absolute inset-0 flex-row items-center justify-between gap-2 overflow-hidden rounded-md px-2"
               >
                 <View className="min-w-0 shrink flex-row items-center gap-1.5">
+                  {staleAge(account) ? (
+                    <SymbolView
+                      name="clock"
+                      size={11}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  ) : null}
                   {account.email ? <AccountChip email={account.email} /> : null}
                   {account.email && !(account.displayName && inlineName) ? null : (
                     <Text
@@ -363,7 +396,33 @@ function PoolWindowCard({
   const legend = (
     <View>
       {pool.columns.map(({ account, window }, index) => {
-        if (!window) return null;
+        if (!window)
+          return unreported.includes(account) ? (
+            <View
+              key={account.key}
+              accessible
+              accessibilityLabel={gt("Segment {index}, {account}, no reading", {
+                index: index + 1,
+                account: accountName(account, m),
+              })}
+              className="min-h-[44px] flex-row items-center gap-2"
+            >
+              <View className="size-5 items-center justify-center rounded-md border border-dashed border-border">
+                <Text className="text-xs font-t3-medium tabular-nums text-foreground-muted">
+                  {index + 1}
+                </Text>
+              </View>
+              <Text
+                numberOfLines={1}
+                className="min-w-0 flex-1 text-sm font-t3-medium text-foreground"
+              >
+                {accountName(account, m)}
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                {gt("No reading", { $context: "an account reported no usage for this window" })}
+              </Text>
+            </View>
+          ) : null;
         const segmentColor = normalizeProviderAccentColor(account.accentColor) ?? color;
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const reset = resetLabels(window, now, m);
@@ -372,27 +431,29 @@ function PoolWindowCard({
           <Pressable
             key={account.key}
             accessibilityRole="button"
-            accessibilityLabel={
-              resetsIn && credits
-                ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}, ${plural(
-                    { credits },
-                    {
-                      one: part`${{ credits }} reset credit banked`,
-                      other: part`${{ credits }} reset credits banked`,
-                    },
-                  )}`
-                : resetsIn
-                  ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}`
-                  : credits
-                    ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${plural(
-                        { credits },
-                        {
-                          one: part`${{ credits }} reset credit banked`,
-                          other: part`${{ credits }} reset credits banked`,
-                        },
-                      )}`
-                    : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`
-            }
+            accessibilityLabel={labelWithAge({
+              account,
+              label:
+                resetsIn && credits
+                  ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}, ${plural(
+                      { credits },
+                      {
+                        one: part`${{ credits }} reset credit banked`,
+                        other: part`${{ credits }} reset credits banked`,
+                      },
+                    )}`
+                  : resetsIn
+                    ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${{ resetsIn }}`
+                    : credits
+                      ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left, ${plural(
+                          { credits },
+                          {
+                            one: part`${{ credits }} reset credit banked`,
+                            other: part`${{ credits }} reset credits banked`,
+                          },
+                        )}`
+                      : gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, ${{ remaining: remainingPercent(window) }}% left`,
+            })}
             accessibilityHint={gt`Show account details`}
             onPress={() => openAccount(account)}
             className="min-h-[44px] flex-row items-center gap-2 active:opacity-60"
@@ -413,6 +474,9 @@ function PoolWindowCard({
             >
               {accountName(account, m)}
             </Text>
+            {staleAge(account) ? (
+              <SymbolView name="clock" size={12} tintColorClassName="accent-foreground-muted" />
+            ) : null}
             <Text className="text-sm font-t3-medium tabular-nums text-foreground">
               {remainingPercent(window)}%
             </Text>

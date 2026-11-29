@@ -21607,6 +21607,8 @@
   "2ddc8e12899a5f25": "Guthaben verwenden",
   "c4c9c841ec93cf5c": "Stand",
   "0e0e9bdbe41da326": "gelesen {age}",
+  "60d7242ef1afe453": "Segment {index}, {name}, 0-$-Limit",
+  "dca1988e2d9eb1d2": "Segment {index}, {name}, kein Messwert",
   "1d841041ae5438ae": "Kein Messwert",
   "47771187e1c5bd14": "Über {reported} von {total} Konten",
   "41f3328940bf1211": ["Konto ", ["initials"]],

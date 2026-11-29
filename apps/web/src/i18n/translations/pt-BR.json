@@ -21550,6 +21550,8 @@
   "2ddc8e12899a5f25": "Usar crédito",
   "c4c9c841ec93cf5c": "Leitura",
   "0e0e9bdbe41da326": "lido {age}",
+  "60d7242ef1afe453": "Segmento {index}, {name}, limite de $0",
+  "dca1988e2d9eb1d2": "Segmento {index}, {name}, sem leitura",
   "1d841041ae5438ae": "Sem leitura",
   "47771187e1c5bd14": "Em {reported} de {total} contas",
   "41f3328940bf1211": ["Conta ", ["initials"]],
