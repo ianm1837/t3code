@@ -140,7 +140,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             email: personal.email,
             organizationUuid: personal.organization,
           },
-          accessToken: "personal-token",
+          token: expect.objectContaining({ accessToken: "personal-token" }),
         };
         expect(yield* resolve).toEqual(expected);
         expect(yield* resolve).toEqual(expected);
@@ -193,7 +193,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           email: personal.email,
           organizationUuid: personal.organization,
         };
-        expect(yield* resolve).toEqual({ identity: confirmed, accessToken: "personal-token" });
+        expect(yield* resolve).toEqual({
+          identity: confirmed,
+          token: expect.objectContaining({ accessToken: "personal-token" }),
+        });
 
         yield* writeLogin({
           dir,
@@ -207,10 +210,10 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             email: undefined,
             organizationUuid: contact.organization,
           },
-          accessToken: "other-token",
+          token: expect.objectContaining({ accessToken: "other-token" }),
         });
         yield* writeLogin({ dir, accessToken: "unstamped-org-token", accountUuid: personal.uuid });
-        expect(yield* resolve).toEqual({ identity: confirmed, accessToken: undefined });
+        expect(yield* resolve).toEqual({ identity: confirmed, token: undefined });
         expect(server.requests).toEqual([
           "https://api.anthropic.com/api/oauth/profile other-token",
           "https://api.anthropic.com/api/oauth/profile unstamped-org-token",
@@ -266,7 +269,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             Effect.provideService(HttpClient.HttpClient, server.client),
           );
           yield* writeLogin({ dir, accessToken: "personal-token" });
-          expect((yield* resolve)?.accessToken).toBe("personal-token");
+          expect((yield* resolve)?.token?.accessToken).toBe("personal-token");
 
           const kept = {
             identity: {
@@ -274,7 +277,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               email: personal.email,
               organizationUuid: personal.organization,
             },
-            accessToken: undefined,
+            token: undefined,
           };
           yield* writeLogin({ dir, accessToken: "rotated-token" });
           expect(yield* resolve).toEqual(kept);
@@ -402,7 +405,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             weekly: "0.9",
             fable: "1",
           });
-          for (const refused of [400, 403, 404, 429]) {
+          for (const refused of [400, 403, 404, 429, 500, 503, 529]) {
             expect(yield* send(refused)).toEqual({
               models: ["claude-fable-5-2", "claude-haiku-5-5"],
               weekly: "0.52",
