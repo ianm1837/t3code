@@ -66,6 +66,7 @@ import {
   claudeUsageResponseToLimits,
   recordClaudeUsageResponse,
 } from "./claudeUsageLimits.ts";
+import type { ClaudeLoginAccount } from "./claudeLogin.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   CLAUDE_EFFORT_LEVELS,
@@ -691,7 +692,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
   scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
   resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
-  loginUsageLimits?: Effect.Effect<ServerProviderUsageLimits | undefined>,
+  login?: {
+    readonly reading?: (
+      version: string | undefined,
+    ) => Effect.Effect<ServerProviderUsageLimits | undefined>;
+    readonly account: (
+      version: string | undefined,
+    ) => Effect.Effect<ClaudeLoginAccount | undefined>;
+  },
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -889,7 +897,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
   const separateLogin = claudeSecureStorageDir(resolvedEnvironment) !== undefined;
-  const loginReading = separateLogin && loginUsageLimits ? yield* loginUsageLimits : undefined;
+  const loginReading =
+    separateLogin && login?.reading ? yield* login.reading(parsedVersion ?? undefined) : undefined;
   const usageLimits = separateLogin
     ? (loginReading ??
       makeUnavailableUsageLimits({
@@ -908,14 +917,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
             response: capabilities.usage,
             checkedAt: usageCheckedAt,
           }).limits;
-  // Claude Code keeps this login here but reports the shared config's account, which is not this login's.
-  const secureStorageDir = resolvedEnvironment.CLAUDE_SECURESTORAGE_CONFIG_DIR?.trim();
-  const credentialFingerprint = secureStorageDir
-    ? yield* claudeCredentialFingerprint(secureStorageDir)
-    : undefined;
+  const account =
+    login && !customApiEndpoint ? yield* login.account(parsedVersion ?? undefined) : undefined;
+  const reportedAccount =
+    account ??
+    (separateLogin ? {} : { email: capabilities.email, workspaceId: capabilities.workspaceId });
   // Reset credits read the shared config's token, which belongs to a different login.
   const resetCredits =
-    !credentialFingerprint &&
+    !separateLogin &&
     resolveResetCredits &&
     capabilities.subscriptionType &&
     !usageLimits.unavailable &&
@@ -936,10 +945,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       status: "ready",
       auth: {
         status: "authenticated",
-        ...(capabilities.email && !credentialFingerprint ? { email: capabilities.email } : {}),
-        ...(capabilities.workspaceId && !credentialFingerprint
-          ? { workspaceId: capabilities.workspaceId }
-          : {}),
+        ...(reportedAccount.email ? { email: reportedAccount.email } : {}),
+        ...(reportedAccount.workspaceId ? { workspaceId: reportedAccount.workspaceId } : {}),
         ...(authMetadata
           ? {
               ...authMetadata,
@@ -957,7 +964,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       ...(versionUpgradeMessage ? { message: versionUpgradeMessage } : {}),
       usageLimits: {
         ...usageLimits,
-        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+        ...(account ? { credentialFingerprint: account.credentialFingerprint } : {}),
         ...(resetCredits ? { resetCredits } : {}),
       },
     },

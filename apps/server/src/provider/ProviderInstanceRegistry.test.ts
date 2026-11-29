@@ -988,6 +988,163 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
+  const makeSharedConfigLogins = Effect.fnUntraced(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const fixtures = yield* makeTildeProviderFixtures();
+    const storageDir = path.join(fixtures.claudeHomePath, "personal");
+    yield* fs.makeDirectory(storageDir);
+    for (const [directory, accessToken] of [
+      [fixtures.claudeHomePath, "work-token"],
+      [storageDir, "personal-token"],
+    ] as const) {
+      yield* fs.writeFileString(
+        path.join(directory, ".credentials.json"),
+        JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: 4_102_444_800_000 } }),
+      );
+    }
+    yield* fs.writeFileString(
+      path.join(fixtures.claudeHomePath, ".claude.json"),
+      JSON.stringify({
+        oauthAccount: {
+          accountUuid: "personal-account",
+          emailAddress: "personal@example.com",
+          organizationUuid: "personal-org",
+        },
+      }),
+    );
+    const profiles: Record<string, string> = {
+      "work-token": "work",
+      "personal-token": "personal",
+    };
+    const requests: Array<string> = [];
+    const client = HttpClient.make((request) => {
+      const token = request.headers.authorization?.replace("Bearer ", "") ?? "";
+      const pathname = new URL(request.url).pathname;
+      requests.push(`${pathname} ${token}`);
+      const name = profiles[token];
+      if (pathname === "/api/oauth/profile" && name) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              account: { uuid: `${name}-account`, email: `${name}@example.com` },
+              organization: { uuid: `${name}-org` },
+            }),
+          ),
+        );
+      }
+      if (pathname === "/v1/messages") {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(
+              {},
+              {
+                headers: {
+                  "anthropic-ratelimit-unified-7d-utilization": "0.48",
+                  "anthropic-ratelimit-unified-7d-reset": "4102444800",
+                },
+              },
+            ),
+          ),
+        );
+      }
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" })),
+      );
+    });
+    const instance = ({
+      separate,
+      enabled = true,
+    }: {
+      readonly separate: boolean;
+      readonly enabled?: boolean;
+    }): ProviderInstanceConfig => ({
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled,
+      usageAccess: "allowed",
+      ...(separate
+        ? {
+            environment: [
+              { name: "CLAUDE_SECURESTORAGE_CONFIG_DIR", value: storageDir, sensitive: false },
+            ],
+          }
+        : {}),
+      config: makeClaudeConfig({
+        enabled,
+        binaryPath: fixtures.claudeBinaryPath,
+        homePath: fixtures.claudeHomePath,
+      }),
+    });
+    return { client, requests, instance };
+  });
+
+  it.live.skipIf(windowsHost)(
+    "reports each Claude login sharing a config dir as the account its own token names",
+    () =>
+      Effect.gen(function* () {
+        const logins = yield* makeSharedConfigLogins();
+        const work = ProviderInstanceId.make("claude_work");
+        const personal = ProviderInstanceId.make("claude_personal");
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [work]: logins.instance({ separate: false }),
+            [personal]: logins.instance({ separate: true }),
+          },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+
+        const workSnapshot = yield* (yield* registry.getInstance(work))!.snapshot.refresh;
+        const personalSnapshot = yield* (yield* registry.getInstance(personal))!.snapshot.refresh;
+
+        expect([workSnapshot.auth.email, workSnapshot.auth.workspaceId]).toEqual([
+          "work@example.com",
+          "work-org",
+        ]);
+        expect([personalSnapshot.auth.email, personalSnapshot.auth.workspaceId]).toEqual([
+          "personal@example.com",
+          "personal-org",
+        ]);
+        expect(personalSnapshot.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([
+          48,
+        ]);
+        expect(personalSnapshot.usageLimits?.credentialFingerprint).toBeDefined();
+        expect(workSnapshot.usageLimits?.credentialFingerprint).not.toBe(
+          personalSnapshot.usageLimits?.credentialFingerprint,
+        );
+        expect(logins.requests).not.toContain("/api/oauth/usage personal-token");
+        expect(logins.requests.filter((request) => request.startsWith("/v1/messages"))).toEqual([
+          "/v1/messages personal-token",
+        ]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "does not report the shared config's account for a default login it cannot read",
+    () =>
+      Effect.gen(function* () {
+        const logins = yield* makeSharedConfigLogins();
+        const work = ProviderInstanceId.make("claude_work");
+        const personal = ProviderInstanceId.make("claude_personal");
+        const emailWith = Effect.fnUntraced(function* (personalEnabled: boolean) {
+          const { registry } = yield* makeProviderInstanceRegistry({
+            drivers: [ClaudeDriver],
+            configMap: {
+              [work]: logins.instance({ separate: false }),
+              [personal]: logins.instance({ separate: true, enabled: personalEnabled }),
+            },
+          }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+          const snapshot = yield* (yield* registry.getInstance(work))!.snapshot.refresh;
+          return [snapshot.auth.email, snapshot.usageLimits?.credentialFingerprint !== undefined];
+        });
+
+        expect(yield* emailWith(true)).toEqual([undefined, true]);
+        expect(yield* emailWith(false)).toEqual(["test@example.com", false]);
+        expect(logins.requests.filter((request) => request.includes("-token"))).toEqual([]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.provide(layerTest)),
+  );
+
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (
     state: "ready" | "signed-out" | "usage-failed",
   ) {
