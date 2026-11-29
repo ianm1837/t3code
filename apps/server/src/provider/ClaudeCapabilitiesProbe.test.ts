@@ -125,8 +125,6 @@ it.effect("keeps the probe subprocess alive while gateway model discovery can fi
           commands: [{ name: "review", description: "Review changes", argumentHint: "[path]" }],
           models: [{ value: "gateway/claude-relay", displayName: "Relay", description: "" }],
         }),
-        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () =>
-          new Promise((_, reject) => reject(new Error("usage unavailable"))),
       } as ReturnType<typeof ClaudeSdk.query>;
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
@@ -156,7 +154,7 @@ it.effect("keeps the probe subprocess alive while gateway model discovery can fi
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("never asks Claude for usage on a login kept outside the config dir", () =>
+it.effect("never asks the CLI for usage, on the default login or a separate one", () =>
   Effect.gen(function* () {
     const usage = vi.fn(() => Promise.reject(new Error("usage must not be requested")));
     const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
@@ -171,16 +169,22 @@ it.effect("never asks Claude for usage on a login kept outside the config dir", 
     );
     yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
     const fileSystem = yield* FileSystem.FileSystem;
-    const capabilities = yield* probeClaudeCapabilities(
-      yield* decodeClaudeSettings({ binaryPath: "claude" }),
+    const PATH = (yield* HostProcess.Environment).PATH;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped();
+    for (const environment of [
+      { PATH, CLAUDE_CONFIG_DIR: configDir },
       {
-        PATH: (yield* HostProcess.Environment).PATH,
-        CLAUDE_CONFIG_DIR: yield* fileSystem.makeTempDirectoryScoped(),
+        PATH,
+        CLAUDE_CONFIG_DIR: configDir,
         CLAUDE_SECURESTORAGE_CONFIG_DIR: yield* fileSystem.makeTempDirectoryScoped(),
       },
-    );
-    assert.equal(capabilities.subscriptionType, "pro");
-    assert.equal(capabilities.usage, undefined);
+    ]) {
+      const capabilities = yield* probeClaudeCapabilities(
+        yield* decodeClaudeSettings({ binaryPath: "claude" }),
+        environment,
+      );
+      assert.equal(capabilities.subscriptionType, "pro");
+    }
     assert.equal(usage.mock.calls.length, 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -1,29 +1,22 @@
 import type { SDKControlGetUsageResponse, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
-import {
-  type ProviderUsageLimitsUpdate,
+import type {
+  ProviderUsageLimitsUpdate,
   ServerProviderUsageLimits,
-  type ServerProviderUsageWindow,
+  ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
-import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import {
-  applyUsageLimitsUpdate,
   clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
-export const CLAUDE_LOGIN_RECHECK_MS = 30 * 60 * 1000;
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;
 
@@ -92,190 +85,6 @@ export const readClaudeOverageIncludedModel = Effect.fn("readClaudeOverageInclud
     return typeof first === "string" && first.trim() ? first.trim() : undefined;
   },
 );
-
-export function claudeReadingAsOf({
-  checkedAt,
-  now,
-  timeZone,
-}: {
-  readonly checkedAt: string;
-  readonly now: number;
-  readonly timeZone?: string;
-}): string {
-  const day = new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeZone });
-  const sameDay = day.format(Date.parse(checkedAt)) === day.format(now);
-  return new Intl.DateTimeFormat("en-US", {
-    ...(sameDay ? {} : { month: "short", day: "numeric" }),
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone,
-  })
-    .format(Date.parse(checkedAt))
-    .replace(/\u202f/g, " ");
-}
-
-const StoredLoginReading = Schema.Struct({
-  ...ServerProviderUsageLimits.fields,
-  windowsReadAt: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-});
-type StoredLoginReading = typeof StoredLoginReading.Type;
-const decodeStoredReading = Schema.decodeEffect(Schema.fromJsonString(StoredLoginReading));
-const encodeStoredReading = Schema.encodeEffect(Schema.fromJsonString(StoredLoginReading));
-
-const earliest = (times: ReadonlyArray<string>) =>
-  times.reduce((first, time) => (Date.parse(time) < Date.parse(first) ? time : first));
-
-const liveReading = ({
-  stored,
-  now,
-  credentialFingerprint,
-}: {
-  readonly stored: StoredLoginReading | undefined;
-  readonly now: number;
-  readonly credentialFingerprint: string | undefined;
-}): StoredLoginReading | undefined => {
-  if (stored === undefined) return undefined;
-  if (
-    credentialFingerprint !== undefined &&
-    stored.credentialFingerprint !== undefined &&
-    stored.credentialFingerprint !== credentialFingerprint
-  ) {
-    return undefined;
-  }
-  const windows = stored.windows.filter(
-    (window) => window.resetsAt === undefined || Date.parse(window.resetsAt) > now,
-  );
-  if (windows.length === 0) return undefined;
-  const windowsReadAt = Object.fromEntries(
-    windows.map((window) => [window.id, stored.windowsReadAt?.[window.id] ?? stored.checkedAt]),
-  );
-  return {
-    ...stored,
-    windows,
-    windowsReadAt,
-    checkedAt: earliest(Object.values(windowsReadAt)),
-  };
-};
-
-const publicReading = ({ windowsReadAt: _windowsReadAt, ...limits }: StoredLoginReading) =>
-  limits satisfies ServerProviderUsageLimits;
-
-export interface ClaudeLoginReadingAttempt {
-  readonly update: ProviderUsageLimitsUpdate | undefined;
-  readonly retryAfterMs: number | undefined;
-}
-
-interface SharedLoginReading {
-  readonly reading: SynchronizedRef.SynchronizedRef<StoredLoginReading | undefined>;
-  readonly nextAttemptAt: SynchronizedRef.SynchronizedRef<number>;
-}
-
-const sharedReadingsLock = Semaphore.makeUnsafe(1);
-const sharedReadings = new Map<string, SharedLoginReading>();
-
-export const makeClaudeLoginUsageLimits = Effect.fn("makeClaudeLoginUsageLimits")(function* (
-  file: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const { reading, nextAttemptAt } = yield* sharedReadingsLock.withPermits(1)(
-    Effect.gen(function* () {
-      const existing = sharedReadings.get(file);
-      if (existing) return existing;
-      const stored = yield* fs.readFileString(file).pipe(
-        Effect.flatMap(decodeStoredReading),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const created = {
-        reading: yield* SynchronizedRef.make<StoredLoginReading | undefined>(stored),
-        nextAttemptAt: yield* SynchronizedRef.make(0),
-      };
-      sharedReadings.set(file, created);
-      return created;
-    }),
-  );
-  const save = (limits: StoredLoginReading) =>
-    encodeStoredReading(limits).pipe(
-      Effect.flatMap((contents) => writeFileStringAtomically({ filePath: file, contents })),
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideService(Path.Path, path),
-      Effect.ignore({ log: true }),
-    );
-  const record = ({
-    update,
-    credentialFingerprint,
-  }: {
-    readonly update: ProviderUsageLimitsUpdate & { readonly checkedAt: string };
-    readonly credentialFingerprint: string | undefined;
-  }) =>
-    Clock.currentTimeMillis.pipe(
-      Effect.flatMap((now) =>
-        SynchronizedRef.updateEffect(reading, (saved) => {
-          const live = liveReading({ stored: saved, now, credentialFingerprint });
-          const merged =
-            applyUsageLimitsUpdate({
-              previous: live
-                ? publicReading(live)
-                : makeUsageLimits({ checkedAt: update.checkedAt, windows: [] }),
-              update,
-              checkedAt: update.checkedAt,
-            }) ?? makeUsageLimits({ checkedAt: update.checkedAt, windows: [] });
-          const windowsReadAt = {
-            ...live?.windowsReadAt,
-            ...Object.fromEntries(update.windows.map((window) => [window.id, update.checkedAt])),
-          };
-          const fingerprint = credentialFingerprint ?? live?.credentialFingerprint;
-          const next: StoredLoginReading = {
-            ...merged,
-            checkedAt: update.checkedAt,
-            windowsReadAt,
-            ...(fingerprint ? { credentialFingerprint: fingerprint } : {}),
-          };
-          return save(next).pipe(Effect.as(next));
-        }),
-      ),
-    );
-  const current = ({
-    credentialFingerprint,
-  }: {
-    readonly credentialFingerprint: string | undefined;
-  }) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      SynchronizedRef.get(reading).pipe(
-        Effect.map((stored) => {
-          const live = liveReading({ stored, now, credentialFingerprint });
-          return live ? publicReading(live) : undefined;
-        }),
-      ),
-    );
-  const refreshIfStale = ({
-    read,
-    credentialFingerprint,
-  }: {
-    readonly read: Effect.Effect<ClaudeLoginReadingAttempt | undefined>;
-    readonly credentialFingerprint: string | undefined;
-  }) =>
-    SynchronizedRef.modifyEffect(nextAttemptAt, (allowedAt) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const limits = yield* current({ credentialFingerprint });
-        const fresh =
-          limits !== undefined && now - Date.parse(limits.checkedAt) < CLAUDE_LOGIN_RECHECK_MS;
-        if (fresh || now < allowedAt) return [undefined, allowedAt] as const;
-        const attempt = yield* read;
-        if (attempt === undefined) return [undefined, allowedAt] as const;
-        const retryAt = now + Math.max(CLAUDE_LOGIN_RECHECK_MS, attempt.retryAfterMs ?? 0);
-        if (attempt.update === undefined) return [undefined, retryAt] as const;
-        const update = {
-          ...attempt.update,
-          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
-        };
-        yield* record({ update, credentialFingerprint });
-        return [update, retryAt] as const;
-      }),
-    );
-  return { record, current, refreshIfStale };
-});
 
 const SCOPED_WINDOW_PREFIX = "seven_day_";
 const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
@@ -356,7 +165,7 @@ interface ModelScopedWindow {
   readonly resets_at: string | null;
 }
 
-export function claudeModelScopedFromUsageLimits(limits: unknown): ModelScopedWindow[] {
+function claudeModelScopedFromUsageLimits(limits: unknown): ModelScopedWindow[] {
   return (Array.isArray(limits) ? limits : []).flatMap((raw) =>
     Option.toArray(decodeWeeklyScopedLimit(raw)).map((limit) => ({
       display_name: limit.scope.model.display_name,
@@ -433,42 +242,6 @@ function readUnifiedWindows({
     : windows;
 }
 
-const UNIFIED_HEADER_WINDOWS = { "5h": "five_hour", "7d": "seven_day" } as const;
-const OVERAGE_INCLUDED_HEADER = "7d_oi";
-
-const readHeaderWindow = ({
-  headers,
-  suffix,
-}: {
-  readonly headers: Readonly<Record<string, string | undefined>>;
-  readonly suffix: string;
-}) => {
-  const utilization = Number(headers[`anthropic-ratelimit-unified-${suffix}-utilization`] ?? NaN);
-  if (!Number.isFinite(utilization)) return undefined;
-  const reset = Number(headers[`anthropic-ratelimit-unified-${suffix}-reset`] ?? NaN);
-  return { usedPercent: utilization * 100, resetsAt: isoFromEpochSeconds(reset) };
-};
-
-export function claudeRateLimitHeadersToUpdate({
-  headers,
-  overageIncluded,
-}: {
-  readonly headers: Readonly<Record<string, string | undefined>>;
-  readonly overageIncluded: string | undefined;
-}): ProviderUsageLimitsUpdate | undefined {
-  const windows = Object.entries(UNIFIED_HEADER_WINDOWS).flatMap(([suffix, id]) => {
-    const window = readHeaderWindow({ headers, suffix });
-    return window ? [makeWindow(id, window.usedPercent, window.resetsAt)] : [];
-  });
-  const overage = overageIncluded
-    ? readHeaderWindow({ headers, suffix: OVERAGE_INCLUDED_HEADER })
-    : undefined;
-  if (overageIncluded && overage) {
-    windows.push(scopedWindow(overageIncluded, overage.usedPercent, overage.resetsAt));
-  }
-  return windows.length > 0 ? { windows } : undefined;
-}
-
 /** Stream utilization is 0-1. Drop unnamed overage buckets until probed to avoid unreconcilable rows. */
 export function claudeRateLimitEventToUpdate(
   info: SDKRateLimitInfo,
@@ -542,13 +315,45 @@ export function claudeUsageResponseToLimits(input: {
   };
 }
 
-export const recordClaudeUsageResponse = (
-  namesRef: Ref.Ref<ClaudeScopedLimitNames>,
-  input: Parameters<typeof claudeUsageResponseToLimits>[0],
-): Effect.Effect<ServerProviderUsageLimits> => {
-  const { limits, names } = claudeUsageResponseToLimits(input);
-  return Ref.update(namesRef, (previous) => ({
-    ...previous,
-    overageIncluded: names.overageIncluded,
-  })).pipe(Effect.as(limits));
-};
+const OauthUsageWindow = Schema.Struct({
+  utilization: Schema.NullOr(Schema.Number),
+  resets_at: Schema.NullOr(Schema.String),
+});
+
+export const ClaudeOauthUsage = Schema.Struct({
+  five_hour: Schema.optional(Schema.NullOr(OauthUsageWindow)),
+  seven_day: Schema.optional(Schema.NullOr(OauthUsageWindow)),
+  spend: Schema.optional(Schema.Unknown),
+  extra_usage: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        is_enabled: Schema.Boolean,
+        monthly_limit: Schema.NullOr(Schema.Number),
+        used_credits: Schema.NullOr(Schema.Number),
+        utilization: Schema.NullOr(Schema.Number),
+      }),
+    ),
+  ),
+  limits: Schema.optional(Schema.Unknown),
+  cedar_ember: Schema.optional(Schema.Unknown),
+});
+
+export function claudeOauthUsageToLimits({
+  usage,
+  checkedAt,
+}: {
+  readonly usage: typeof ClaudeOauthUsage.Type;
+  readonly checkedAt: string;
+}) {
+  const rateLimits = {
+    five_hour: usage.five_hour ?? null,
+    seven_day: usage.seven_day ?? null,
+    model_scoped: claudeModelScopedFromUsageLimits(usage.limits),
+    spend: usage.spend,
+    extra_usage: usage.extra_usage ?? null,
+  };
+  return claudeUsageResponseToLimits({
+    checkedAt,
+    response: { rate_limits_available: true, rate_limits: rateLimits },
+  });
+}
