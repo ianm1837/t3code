@@ -26,15 +26,15 @@ const writeLogin = Effect.gen(function* () {
     path.join(directory, ".credentials.json"),
     '{"claudeAiOauth":{"accessToken":"oauth-token"}}',
   );
-  const accountConfigPath = path.join(directory, ".claude.json");
-  yield* fs.writeFileString(accountConfigPath, '{"oauthAccount":{"organizationUuid":"org-1"}}');
-  return { configDir: directory, accountConfigPath };
+  return { configDir: directory, organizationUuid: "org-1" };
 });
 
 const respond = (status: number, body: unknown) =>
   HttpClient.make((request) =>
     Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status }))),
   );
+
+const refuseRequests = HttpClient.make(() => Effect.die("must not send a request"));
 
 describe("claudeResetCreditsToContract", () => {
   it("offers each kind of reset by its own grant", () => {
@@ -172,6 +172,28 @@ effectIt.layer(NodeServices.layer)("consumeClaudeResetCredit", (it) => {
             false,
           );
         }
+      }
+    }),
+  );
+
+  it.effect("sends no claim for a login whose organization is not confirmed", () =>
+    Effect.gen(function* () {
+      const login = yield* writeLogin;
+      const result = yield* ClaudeResetCredits.consumeClaudeResetCredit({
+        ...login,
+        organizationUuid: undefined,
+        version: "2.1.0",
+        grantId: "grant_a",
+        requestId: "r-1",
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HttpClient.HttpClient, refuseRequests),
+        Effect.result,
+      );
+      expect(result).toMatchObject({ _tag: "Failure" });
+      if (result._tag === "Failure") {
+        expect(result.failure.message).toBe("Claude could not read its account.");
+        expect(ClaudeResetCredits.isSettledClaudeResetCreditFailure(result.failure)).toBe(true);
       }
     }),
   );

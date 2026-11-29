@@ -610,6 +610,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   const makeClaudeResetRegistry = (
     claim: { result: string; usageFailsAfterClaim: boolean },
     usageAccess: "allowed" | undefined,
+    organizations: {
+      readonly shared: string;
+      readonly ownLogin: string | undefined;
+    } = { shared: "fake-org", ownLogin: "fake-org" },
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -623,10 +627,20 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       yield* fs.writeFileString(
         path.join(fixtures.claudeHomePath, ".claude.json"),
-        '{"oauthAccount":{"organizationUuid":"fake-org"}}',
+        JSON.stringify({ oauthAccount: { organizationUuid: organizations.shared } }),
       );
+      const claims: Array<string> = [];
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
+          if (request.url.endsWith("/api/oauth/profile") && organizations.ownLogin) {
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                account: { uuid: "fake-account", email: "test@example.com" },
+                organization: { uuid: organizations.ownLogin },
+              }),
+            );
+          }
           if (request.url.endsWith("/api/oauth/usage")) {
             usageReads += 1;
             return HttpClientResponse.fromWeb(
@@ -641,6 +655,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             );
           }
           if (request.url.endsWith("/reset_rate_limits")) {
+            claims.push(new URL(request.url).pathname);
             yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
             return HttpClientResponse.fromWeb(request, Response.json({ result: claim.result }));
           }
@@ -668,7 +683,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         drivers: [ClaudeDriver],
         configMap: { [instanceId]: entry },
       }).pipe(Effect.provideService(HttpClient.HttpClient, client));
-      return { registry, mutator, instanceId, entry, usageReads: () => usageReads };
+      return { registry, mutator, instanceId, entry, usageReads: () => usageReads, claims };
     });
 
   const redeemClaudeReset = (claim: { result: string; usageFailsAfterClaim: boolean }) =>
@@ -727,6 +742,30 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(outcome).toMatchObject({ _tag: "Success", success: "reset" });
       expect(after.usageLimits?.windows[0]?.usedPercent).toBe(0);
     }),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "claims a Claude reset for the organization its own login names, never the shared config's",
+    () =>
+      Effect.gen(function* () {
+        const redeemWith = Effect.fnUntraced(function* (ownLogin: string | undefined) {
+          const { registry, instanceId, claims } = yield* makeClaudeResetRegistry(
+            { result: "reset", usageFailsAfterClaim: false },
+            "allowed",
+            { shared: "someone-elses-org", ownLogin },
+          );
+          const instance = yield* registry.getInstance(instanceId);
+          yield* instance!.snapshot.refresh;
+          const outcome = yield* instance!.consumeResetCredit!(undefined).pipe(Effect.result);
+          return { outcome: outcome._tag, claims };
+        });
+
+        expect(yield* redeemWith("own-org")).toEqual({
+          outcome: "Success",
+          claims: ["/api/organizations/own-org/reset_rate_limits"],
+        });
+        expect(yield* redeemWith(undefined)).toEqual({ outcome: "Failure", claims: [] });
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   it.live.skipIf(windowsHost)(

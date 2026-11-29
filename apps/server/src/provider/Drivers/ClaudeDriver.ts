@@ -660,12 +660,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               : undefined;
         if (!grantId || !current.version) return "noCredit" as const;
         const version = current.version;
+        const organizationUuid = yield* usageAccess.pipe(
+          Effect.flatMap((allowed) => (allowed ? loginIdentity(version) : Effect.undefined)),
+          Effect.map((identity) => identity?.organizationUuid),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(Digest.Digest, digest),
+        );
         return yield* resetCreditCoordinator.redeem(
           configDir,
           (requestId) =>
             ClaudeResetCredits.consumeClaudeResetCredit({
               configDir,
-              accountConfigPath,
+              organizationUuid,
               version,
               grantId,
               requestId,
