@@ -11,6 +11,7 @@ import {
   paceRemainingPercent,
   remainingPercent,
   type ResetCreditChoice,
+  unreportedPoolAccounts,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
@@ -546,6 +547,26 @@ function LegendRow({
   );
 }
 
+function PlaceholderSegment({
+  account,
+  index,
+  children,
+}: {
+  readonly account: LimitAccount;
+  readonly index: number;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      style={{ gridColumn: index, gridRow: 1 }}
+      className="flex h-5 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border text-3xs whitespace-nowrap text-muted-foreground @2xl/pool:h-8 @2xl/pool:justify-start @2xl/pool:px-2 @2xl/pool:text-xs"
+    >
+      <AccountName account={account} className="hidden min-w-0 truncate @2xl/pool:inline-flex" />
+      {children}
+    </div>
+  );
+}
+
 function PoolBar({
   pool,
   color,
@@ -576,19 +597,17 @@ function PoolBar({
               index={position + 1}
               showAccountName={pool.columns.length > 1}
             />
-          ) : pool.kind === "monthly" && member.account.limits.zeroSpendCap ? (
-            <div
+          ) : (
+            <PlaceholderSegment
               key={member.account.key}
-              style={{ gridColumn: position + 1, gridRow: 1 }}
-              className="flex h-5 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border text-3xs whitespace-nowrap text-muted-foreground @2xl/pool:h-8 @2xl/pool:justify-start @2xl/pool:px-2 @2xl/pool:text-xs"
+              account={member.account}
+              index={position + 1}
             >
-              <AccountName
-                account={member.account}
-                className="hidden min-w-0 truncate @2xl/pool:inline-flex"
-              />
-              {gt`$0 cap`}
-            </div>
-          ) : null,
+              {pool.kind === "monthly" && member.account.limits.zeroSpendCap
+                ? gt`$0 cap`
+                : gt({ context: "an account reported no usage for this window" })`No reading`}
+            </PlaceholderSegment>
+          ),
         )}
       </div>
     </div>
@@ -609,7 +628,9 @@ function PoolWindowCard({
   readonly description?: string | undefined;
 }) {
   const m = useMessages();
+  const gt = useGT();
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
+  const unreported = unreportedPoolAccounts(pool).length;
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
@@ -627,6 +648,14 @@ function PoolWindowCard({
             {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
           </span>
         </span>
+        {unreported > 0 ? (
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {gt("Across {reported} of {total} accounts", {
+              reported: pool.members.length,
+              total: pool.members.length + unreported,
+            })}
+          </span>
+        ) : null}
         {nextRefill && pool.columns.length > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             <T context="usage limit refill">

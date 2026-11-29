@@ -703,6 +703,14 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
   };
 }
 
+export function unreportedPoolAccounts(window: LimitPoolWindow): readonly LimitAccount[] {
+  return window.columns.flatMap((column) =>
+    column.window || (window.kind === "monthly" && column.account.limits.zeroSpendCap)
+      ? []
+      : [column.account],
+  );
+}
+
 /** Neumaier compensated summation. */
 function compensatedSum(values: readonly number[]): number {
   let sum = 0;

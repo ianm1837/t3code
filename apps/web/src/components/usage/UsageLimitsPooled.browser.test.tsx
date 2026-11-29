@@ -103,3 +103,45 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+describe("UsageLimitsPooled partial readings", () => {
+  function claude(
+    instanceId: string,
+    windows: NonNullable<ServerProvider["usageLimits"]>["windows"],
+    readAt = checkedAt,
+  ): ServerProvider {
+    return {
+      ...managedChatGpt(instanceId, instanceId),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: { checkedAt: readAt, windows },
+    };
+  }
+  const weekly = (id: string, usedPercent: number) => ({
+    id,
+    label: id,
+    kind: "weekly" as const,
+    usedPercent,
+    resetsAt: "2026-11-01T16:00:00.000Z",
+  });
+  const desk = (providers: ServerProvider[]) =>
+    new Map([
+      [
+        EnvironmentId.make("desk"),
+        { entry: { target: { label: "Desk" } }, serverConfig: { providers } },
+      ],
+    ]);
+
+  it("marks accounts without a reading and says how many accounts the headline covers", async () => {
+    const presentations = desk([
+      claude("Work", [weekly("seven_day", 10), weekly("seven_day_fable", 0)]),
+      claude("Personal", [weekly("seven_day", 20), weekly("seven_day_fable", 0)]),
+      claude("Spare", [weekly("seven_day", 30)]),
+    ]);
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText(/No reading/)).toBeVisible();
+    await expect.element(screen.getByText("Across 2 of 3 accounts")).toBeVisible();
+  });
+});
