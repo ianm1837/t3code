@@ -18,7 +18,8 @@ import { CLAUDE_LOGIN_RECHECK_MS } from "./claudeUsageLimits.ts";
 const API_BASE = "https://api.anthropic.com";
 const FABLE_READING_MODEL = "claude-fable-5-2";
 const HAIKU_READING_MODEL = "claude-haiku-5-5";
-const REFUSED_STATUSES = new Set([400, 403, 404, 429]);
+const FALLBACK_STATUSES = new Set([400, 403, 404, 429, 529]);
+const fallsBackFromFable = (status: number) => FALLBACK_STATUSES.has(status) || status >= 500;
 const NO_HEADERS: Readonly<Record<string, string | undefined>> = {};
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
@@ -303,7 +304,7 @@ const sendHeaderReading = Effect.fn("sendClaudeHeaderReading")(function* ({
 export const readClaudeRateLimitHeaders = Effect.fn("readClaudeRateLimitHeaders")(
   function* ({ token, version }: { readonly token: string; readonly version: string }) {
     const preferred = yield* sendHeaderReading({ token, version, model: FABLE_READING_MODEL });
-    const fallback = REFUSED_STATUSES.has(preferred.status)
+    const fallback = fallsBackFromFable(preferred.status)
       ? yield* sendHeaderReading({ token, version, model: HAIKU_READING_MODEL })
       : undefined;
     const headers = fallback ? { ...preferred.headers, ...fallback.headers } : preferred.headers;
@@ -325,7 +326,7 @@ export const readClaudeRateLimitHeaders = Effect.fn("readClaudeRateLimitHeaders"
 
 export interface ClaudeLoginResolution {
   readonly identity: ClaudeLoginIdentity;
-  readonly accessToken: string | undefined;
+  readonly token: ClaudeLoginToken | undefined;
 }
 
 interface IdentityState {
@@ -356,19 +357,19 @@ export const makeClaudeLoginIdentity = Effect.fn("makeClaudeLoginIdentity")(func
     SynchronizedRef.modifyEffect(state, (current) =>
       Effect.gen(function* () {
         const lastConfirmed = (): readonly [ClaudeLoginResolution | undefined, IdentityState] => [
-          current.confirmed ? { identity: current.confirmed, accessToken: undefined } : undefined,
+          current.confirmed ? { identity: current.confirmed, token: undefined } : undefined,
           current,
         ];
         const confirm = ({
           identity,
-          accessToken,
+          token: confirmedToken,
           tokenKey,
         }: {
           readonly identity: ClaudeLoginIdentity;
-          readonly accessToken: string;
+          readonly token: ClaudeLoginToken;
           readonly tokenKey: string;
         }): readonly [ClaudeLoginResolution, IdentityState] => [
-          { identity, accessToken },
+          { identity, token: confirmedToken },
           { ...current, confirmed: identity, confirmedTokenKey: tokenKey },
         ];
         const token = yield* readToken;
@@ -383,16 +384,13 @@ export const makeClaudeLoginIdentity = Effect.fn("makeClaudeLoginIdentity")(func
           if (nonEmpty(shared?.accountUuid) === stamped.accountUuid) {
             return confirm({
               identity: { ...stamped, email: nonEmpty(shared?.emailAddress) },
-              accessToken: token.accessToken,
+              token,
               tokenKey,
             });
           }
         }
         if (current.confirmed && current.confirmedTokenKey === tokenKey) {
-          return [
-            { identity: current.confirmed, accessToken: token.accessToken },
-            current,
-          ] as const;
+          return [{ identity: current.confirmed, token }, current] as const;
         }
         const now = yield* Clock.currentTimeMillis;
         const waiting = current.failedTokenKey === tokenKey && now < current.retryAt;
@@ -402,7 +400,7 @@ export const makeClaudeLoginIdentity = Effect.fn("makeClaudeLoginIdentity")(func
             token: token.accessToken,
             version,
           });
-          if (identity) return confirm({ identity, accessToken: token.accessToken, tokenKey });
+          if (identity) return confirm({ identity, token, tokenKey });
           failed = {
             ...current,
             failedTokenKey: tokenKey,
@@ -414,13 +412,10 @@ export const makeClaudeLoginIdentity = Effect.fn("makeClaudeLoginIdentity")(func
             current.confirmed?.accountUuid === stamped.accountUuid
               ? current.confirmed.email
               : undefined;
-          return [
-            { identity: { ...stamped, email }, accessToken: token.accessToken },
-            failed,
-          ] as const;
+          return [{ identity: { ...stamped, email }, token }, failed] as const;
         }
         return [
-          current.confirmed ? { identity: current.confirmed, accessToken: undefined } : undefined,
+          current.confirmed ? { identity: current.confirmed, token: undefined } : undefined,
           failed,
         ] as const;
       }),

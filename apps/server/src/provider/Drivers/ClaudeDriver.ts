@@ -64,7 +64,7 @@ import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkClaudeProviderStatus,
-  claudeApiBaseUrl,
+  claudeEffectiveEnvironment,
   claudeUsesSavedLogin,
   claudeCredentialFingerprint,
   claudeSecureStorageDir,
@@ -338,24 +338,51 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((dirs) => dirs.includes(configDir)),
       Effect.provideService(Path.Path, path),
     );
+    const unverified = (account: ClaudeLoginAccount | undefined) =>
+      account ? { account, verified: false } : undefined;
     const resolveAccount = (version: string | undefined) =>
       resolveLogin(version).pipe(
         Effect.flatMap((resolved) =>
           resolved
-            ? claudeLoginAccount(resolved.identity)
-            : secureStorageDir
-              ? unverifiedAccount
-              : sharesConfigWithSeparateLogin.pipe(
-                  Effect.flatMap((shares) => (shares ? unverifiedAccount : Effect.undefined)),
-                ),
+            ? claudeLoginAccount(resolved.identity).pipe(
+                Effect.map((account) => ({ account, verified: resolved.token !== undefined })),
+              )
+            : (secureStorageDir
+                ? unverifiedAccount
+                : sharesConfigWithSeparateLogin.pipe(
+                    Effect.flatMap((shares) => (shares ? unverifiedAccount : Effect.undefined)),
+                  )
+              ).pipe(Effect.map(unverified)),
         ),
         Effect.provideService(Path.Path, path),
         Effect.provideService(Digest.Digest, digest),
       );
+    const verifiedLogin = (version: string | undefined) =>
+      resolveLogin(version).pipe(
+        Effect.flatMap((resolved) =>
+          resolved?.token
+            ? claudeLoginAccount(resolved.identity).pipe(
+                Effect.map(({ credentialFingerprint }) => ({
+                  token: resolved.token,
+                  credentialFingerprint,
+                })),
+              )
+            : Effect.undefined,
+        ),
+        Effect.provideService(Digest.Digest, digest),
+      );
+    const effectiveEnvironment = claudeEffectiveEnvironment({
+      settings: effectiveConfig,
+      cwd: stateDir,
+      environment: processEnv,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const readLoginHeaders = Effect.fn("ClaudeDriver.readLoginHeaders")(
       function* (version: string | undefined) {
-        if (!secureStorageDir || !version || !(yield* usageAccess)) return undefined;
-        const token = yield* readLoginToken;
+        if (!secureStorageDir || !version) return undefined;
+        const token = (yield* verifiedLogin(version))?.token;
         if (!token || !claudeLoginTokenUsable({ token, now: yield* Clock.currentTimeMillis })) {
           return undefined;
         }
@@ -388,14 +415,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         scopedLimitNames,
         onUsageLimits: (update) =>
           (loginUsage
-            ? readCurrentSnapshot.pipe(
-                Effect.flatMap((current) =>
-                  loginUsage.record({
+            ? Effect.gen(function* () {
+                if (!(yield* usageAccess)) {
+                  return yield* loginUsage.record({ update, credentialFingerprint: undefined });
+                }
+                const version = (yield* readCurrentSnapshot)?.version ?? undefined;
+                const verified = yield* verifiedLogin(version);
+                if (verified) {
+                  yield* loginUsage.record({
                     update,
-                    credentialFingerprint: current?.usageLimits?.credentialFingerprint,
-                  }),
-                ),
-              )
+                    credentialFingerprint: verified.credentialFingerprint,
+                  });
+                }
+              })
             : Effect.void
           ).pipe(Effect.andThen(snapshot.applyUsageLimits(update))),
         onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
@@ -570,19 +602,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         const capabilities = yield* Ref.get(lastGoodCapabilities);
         const savedLogin =
           capabilities !== undefined &&
-          claudeUsesSavedLogin({
-            capabilities,
-            environment: processEnv,
-            baseUrl: yield* claudeApiBaseUrl({
-              settings: effectiveConfig,
-              cwd: stateDir,
-              environment: processEnv,
-            }),
-          });
-        if (!savedLogin) return undefined;
+          claudeUsesSavedLogin({ capabilities, environment: yield* effectiveEnvironment });
+        const verified = savedLogin ? yield* verifiedLogin(version) : undefined;
+        if (!verified) return undefined;
         const update = yield* loginUsage.refreshIfStale({
           read: readLoginHeaders(version),
-          credentialFingerprint: current?.usageLimits?.credentialFingerprint,
+          credentialFingerprint: verified.credentialFingerprint,
         });
         if (update) yield* applyLoginReading(update);
         return undefined;
@@ -600,14 +625,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       const capabilities = probed.success;
       const usesSavedOAuth = claudeUsesSavedLogin({
         capabilities,
-        environment: processEnv,
-        baseUrl: yield* claudeApiBaseUrl({
-          settings: effectiveConfig,
-          cwd: stateDir,
-          environment: processEnv,
-        }),
+        environment: yield* effectiveEnvironment,
       });
-      const account = usesSavedOAuth ? yield* resolveAccount(version) : undefined;
+      const account = usesSavedOAuth ? (yield* resolveAccount(version))?.account : undefined;
       const email = account ? account.email : capabilities.email;
       const workspaceId = account
         ? account.workspaceId
@@ -730,7 +750,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           configDir,
           (requestId) =>
             ClaudeResetCredits.consumeClaudeResetCredit({
-              accessToken: login?.accessToken,
+              accessToken: login?.token?.accessToken,
               organizationUuid: login?.identity.organizationUuid,
               version,
               grantId,

@@ -480,7 +480,7 @@ class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilit
   }
 }
 
-export const claudeApiBaseUrl = Effect.fn("claudeApiBaseUrl")(function* ({
+export const claudeEffectiveEnvironment = Effect.fn("claudeEffectiveEnvironment")(function* ({
   settings,
   cwd,
   environment,
@@ -488,32 +488,38 @@ export const claudeApiBaseUrl = Effect.fn("claudeApiBaseUrl")(function* ({
   readonly settings: ClaudeSettings;
   readonly cwd: string | undefined;
   readonly environment: NodeJS.ProcessEnv;
-}) {
-  return (
-    (yield* readClaudeSettingsEnv(settings, cwd, environment)).ANTHROPIC_BASE_URL ??
-    environment.ANTHROPIC_BASE_URL
-  );
+}): Effect.fn.Return<NodeJS.ProcessEnv, never, FileSystem.FileSystem | Path.Path> {
+  const settingsEnv = yield* readClaudeSettingsEnv(settings, cwd, environment);
+  return {
+    ...environment,
+    ...Object.fromEntries(
+      Object.entries(settingsEnv).flatMap(([name, value]) =>
+        typeof value === "string" ? [[name, value]] : [],
+      ),
+    ),
+  };
 });
+
+const SAVED_LOGIN_TOKEN_SOURCES = new Set([undefined, "claude.ai"]);
 
 export const claudeUsesSavedLogin = ({
   capabilities,
   environment,
-  baseUrl,
 }: {
   readonly capabilities: Pick<
     ClaudeCapabilitiesProbe,
-    "subscriptionType" | "apiKeySource" | "apiProvider"
+    "subscriptionType" | "apiKeySource" | "apiProvider" | "tokenSource"
   >;
   readonly environment: NodeJS.ProcessEnv;
-  readonly baseUrl: string | undefined;
 }) =>
   Boolean(capabilities.subscriptionType) &&
+  SAVED_LOGIN_TOKEN_SOURCES.has(capabilities.tokenSource) &&
   !hasApiKey(capabilities.apiKeySource) &&
   (capabilities.apiProvider === undefined || capabilities.apiProvider === "firstParty") &&
   !environment.CLAUDE_CODE_OAUTH_TOKEN?.trim() &&
   !environment.ANTHROPIC_API_KEY?.trim() &&
   !environment.ANTHROPIC_AUTH_TOKEN?.trim() &&
-  customClaudeApiEndpointHost(baseUrl) === undefined;
+  customClaudeApiEndpointHost(environment.ANTHROPIC_BASE_URL) === undefined;
 
 export const claudeSecureStorageDir = (environment: NodeJS.ProcessEnv | undefined) =>
   environment?.CLAUDE_SECURESTORAGE_CONFIG_DIR?.trim() || undefined;
@@ -735,7 +741,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     }) => Effect.Effect<ServerProviderUsageLimits | undefined>;
     readonly account: (input: {
       readonly version: string | undefined;
-    }) => Effect.Effect<ClaudeLoginAccount | undefined>;
+    }) => Effect.Effect<
+      { readonly account: ClaudeLoginAccount; readonly verified: boolean } | undefined
+    >;
   },
 ): Effect.fn.Return<
   ServerProviderDraft,
@@ -891,11 +899,12 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   }
 
   // First-party account fields cannot verify custom endpoint credentials.
-  const baseUrl = yield* claudeApiBaseUrl({
+  const effectiveEnvironment = yield* claudeEffectiveEnvironment({
     settings: claudeSettings,
     cwd,
     environment: resolvedEnvironment,
   });
+  const baseUrl = effectiveEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
@@ -936,18 +945,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
   const separateLogin = claudeSecureStorageDir(resolvedEnvironment) !== undefined;
-  const savedLogin = claudeUsesSavedLogin({
-    capabilities,
-    environment: resolvedEnvironment,
-    baseUrl,
-  });
+  const savedLogin = claudeUsesSavedLogin({ capabilities, environment: effectiveEnvironment });
   const loginVersion = parsedVersion ?? undefined;
-  const account = login && savedLogin ? yield* login.account({ version: loginVersion }) : undefined;
+  const resolvedAccount =
+    login && savedLogin ? yield* login.account({ version: loginVersion }) : undefined;
+  const account = resolvedAccount?.account;
   const loginReading =
     separateLogin && login?.reading
       ? yield* login.reading({
           version: loginVersion,
-          credentialFingerprint: account?.credentialFingerprint,
+          credentialFingerprint: resolvedAccount?.verified
+            ? resolvedAccount.account.credentialFingerprint
+            : undefined,
           refresh: savedLogin,
         })
       : undefined;
