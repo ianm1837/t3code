@@ -52,6 +52,7 @@ import {
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import { claudeReadingAsOf } from "./claudeUsageLimits.ts";
+import type { ClaudeLoginAccount } from "./claudeLogin.ts";
 import {
   checkClaudeProviderStatus,
   probeClaudeWorkspaceSnapshot,
@@ -3477,114 +3478,190 @@ it.layer(
       ),
     );
 
-    it.effect("keeps separate Claude logins that share a config directory apart in Limits", () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const configDir = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-claude-config-",
-        });
-        const storageDir = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-claude-login-",
-        });
-        const loginReading = {
-          checkedAt: "2026-11-04T10:00:00.000Z",
-          windows: [
-            {
-              id: "five_hour",
-              kind: "session",
-              label: "Session",
-              windowDurationMins: 300,
-              usedPercent: 70,
-            },
-          ],
-        } as const;
-        // Reset credits come from the shared config's login, so only that login's row may offer them.
-        const configLoginCredits = () => Effect.succeed({ availableCount: 1 });
-        const probe = (subscriptionType: string) =>
-          claudeCapabilities({
-            email: "account-b@example.com",
-            workspaceId: "11111111-1111-1111-1111-111111111111",
-            subscriptionType,
-            tokenSource: "claude.ai",
-            apiProvider: "firstParty",
-            usage: {
-              rate_limits_available: true,
-              rate_limits: { five_hour: { utilization: 10, resets_at: null } },
-            },
+    it.effect(
+      "merges each Claude account across machines by its own login, not the shared config",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const configDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-config-",
           });
-        const settings = { ...defaultClaudeSettings, homePath: configDir };
-        const separateStorage = { CLAUDE_SECURESTORAGE_CONFIG_DIR: storageDir };
-        const check = (subscriptionType: string, environment = {}, reading?: typeof loginReading) =>
-          checkClaudeProviderStatus(
-            settings,
-            probe(subscriptionType),
-            environment,
-            undefined,
-            undefined,
-            undefined,
-            configLoginCredits,
-            Effect.succeed(reading),
-          );
-        const instances = [
-          ["claude-max", yield* check("max")],
-          ["claude-pro", yield* check("pro", separateStorage, loginReading)],
-          ["claude-pro-2", yield* check("pro", separateStorage, loginReading)],
-        ] as const;
-        const providers = instances.map(([instanceId, draft]) => ({
-          ...draft,
-          instanceId: ProviderInstanceId.make(instanceId),
-          driver: ProviderDriverKind.make("claudeAgent"),
-        }));
-
-        const accounts = collectLimitAccounts(
-          new Map([
+          const storageDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-login-",
+          });
+          const reading = (checkedAt: string, usedPercent: number) =>
+            ({
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "Session",
+                  windowDurationMins: 300,
+                  usedPercent,
+                },
+              ],
+            }) as const;
+          const work = {
+            credentialFingerprint: "work-account",
+            email: "work@example.com",
+            workspaceId: "11111111-1111-1111-1111-111111111111",
+          };
+          const personal = {
+            credentialFingerprint: "personal-account",
+            email: "personal@example.com",
+            workspaceId: "22222222-2222-2222-2222-222222222222",
+          };
+          const configLoginCredits = () => Effect.succeed({ availableCount: 1 });
+          const settings = { ...defaultClaudeSettings, homePath: configDir };
+          const separateStorage = { CLAUDE_SECURESTORAGE_CONFIG_DIR: storageDir };
+          const check = ({
+            subscriptionType,
+            sharedEmail,
+            environment = {},
+            loginReading,
+            account,
+          }: {
+            readonly subscriptionType: string;
+            readonly sharedEmail: string;
+            readonly environment?: NodeJS.ProcessEnv;
+            readonly loginReading?: ReturnType<typeof reading>;
+            readonly account: ClaudeLoginAccount | undefined;
+          }) =>
+            checkClaudeProviderStatus(
+              settings,
+              claudeCapabilities({
+                email: sharedEmail,
+                workspaceId: "33333333-3333-3333-3333-333333333333",
+                subscriptionType,
+                tokenSource: "claude.ai",
+                apiProvider: "firstParty",
+                usage: {
+                  rate_limits_available: true,
+                  rate_limits: { five_hour: { utilization: 10, resets_at: null } },
+                },
+              }),
+              environment,
+              undefined,
+              undefined,
+              undefined,
+              configLoginCredits,
+              {
+                reading: () => Effect.succeed(loginReading),
+                account: () => Effect.succeed(account),
+              },
+            );
+          const fwdev = [
             [
-              EnvironmentId.make("environment-local"),
-              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+              "claudeAgent",
+              yield* check({ subscriptionType: "max", sharedEmail: work.email, account: work }),
             ],
-          ]),
-        );
+            [
+              "claude-personal",
+              yield* check({
+                subscriptionType: "max",
+                sharedEmail: work.email,
+                environment: separateStorage,
+                loginReading: reading("2026-11-04T10:00:00.000Z", 70),
+                account: personal,
+              }),
+            ],
+          ] as const;
+          const neostor = [
+            [
+              "claudeAgent",
+              yield* check({
+                subscriptionType: "max",
+                sharedEmail: "contact@example.com",
+                account: work,
+              }),
+            ],
+            [
+              "claude-personal",
+              yield* check({
+                subscriptionType: "max",
+                sharedEmail: "contact@example.com",
+                environment: separateStorage,
+                loginReading: reading("2026-11-04T11:00:00.000Z", 60),
+                account: personal,
+              }),
+            ],
+          ] as const;
+          const environment = (label: string, instances: typeof fwdev | typeof neostor) =>
+            [
+              EnvironmentId.make(label),
+              {
+                entry: { target: { label } },
+                serverConfig: {
+                  providers: instances.map(([instanceId, draft]) => ({
+                    ...draft,
+                    instanceId: ProviderInstanceId.make(instanceId),
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                  })),
+                },
+              },
+            ] as const;
 
-        assert.deepStrictEqual(
-          accounts
-            .map((account) => [
-              account.limits.windows[0]?.usedPercent,
-              account.limits.resetCredits?.availableCount,
-            ])
-            .toSorted(([left = 0], [right = 0]) => left - right),
-          [
-            [10, 1],
-            [70, undefined],
-          ],
-        );
-        const asOf = claudeReadingAsOf({
-          checkedAt: loginReading.checkedAt,
-          now: DateTime.toEpochMillis(yield* DateTime.now),
-        });
-        assert.deepStrictEqual(
-          instances.map(([, draft]) => draft.auth.label),
-          [
-            "Claude Max Subscription",
-            `Claude Pro Subscription · as of ${asOf}`,
-            `Claude Pro Subscription · as of ${asOf}`,
-          ],
-        );
-        const unread = yield* check("pro", separateStorage);
-        assert.strictEqual(unread.auth.label, "Claude Pro Subscription");
-        assert.deepStrictEqual(unread.usageLimits?.windows, []);
-        assert.deepStrictEqual(unread.usageLimits?.unavailable, {
-          reason: "probeFailed",
-          message: "No reading yet. Updates after your next reply on this account.",
-        });
-      }).pipe(
-        Effect.provide(
-          layerMockSpawner((args) => {
-            const joined = args.join(" ");
-            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
-            throw new Error(`Unexpected args: ${joined}`);
-          }),
+          const accounts = collectLimitAccounts(
+            new Map([environment("fwdev", fwdev), environment("neostor", neostor)]),
+          );
+
+          assert.deepStrictEqual(
+            accounts
+              .map((account) => [
+                account.email,
+                account.limits.windows[0]?.usedPercent,
+                account.limits.resetCredits?.availableCount,
+                account.environments.map((entry) => entry.label),
+              ])
+              .toSorted(([left = ""], [right = ""]) => String(left).localeCompare(String(right))),
+            [
+              ["personal@example.com", 60, undefined, ["fwdev", "neostor"]],
+              ["work@example.com", 10, 1, ["fwdev", "neostor"]],
+            ],
+          );
+          assert.deepStrictEqual(
+            [...fwdev, ...neostor].map(([, draft]) => [
+              draft.auth.email,
+              draft.auth.workspaceId,
+              draft.usageLimits?.credentialFingerprint,
+            ]),
+            [
+              [work.email, work.workspaceId, work.credentialFingerprint],
+              [personal.email, personal.workspaceId, personal.credentialFingerprint],
+              [work.email, work.workspaceId, work.credentialFingerprint],
+              [personal.email, personal.workspaceId, personal.credentialFingerprint],
+            ],
+          );
+          const asOf = claudeReadingAsOf({
+            checkedAt: "2026-11-04T10:00:00.000Z",
+            now: DateTime.toEpochMillis(yield* DateTime.now),
+          });
+          assert.strictEqual(fwdev[1][1].auth.label, `Claude Max Subscription · as of ${asOf}`);
+
+          const unread = yield* check({
+            subscriptionType: "pro",
+            sharedEmail: work.email,
+            environment: separateStorage,
+            account: { credentialFingerprint: "unread-login" },
+          });
+          assert.strictEqual(unread.auth.label, "Claude Pro Subscription");
+          assert.strictEqual(unread.auth.email, undefined);
+          assert.strictEqual(unread.usageLimits?.credentialFingerprint, "unread-login");
+          assert.deepStrictEqual(unread.usageLimits?.windows, []);
+          assert.deepStrictEqual(unread.usageLimits?.unavailable, {
+            reason: "probeFailed",
+            message: "No reading yet. Updates after your next reply on this account.",
+          });
+        }).pipe(
+          Effect.provide(
+            layerMockSpawner((args) => {
+              const joined = args.join(" ");
+              if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+              throw new Error(`Unexpected args: ${joined}`);
+            }),
+          ),
         ),
-      ),
     );
 
     it.effect("keeps a CLI that says nothing about its account authenticated", () =>
