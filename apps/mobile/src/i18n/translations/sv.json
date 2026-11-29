@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "nyss",
+  "da9b546545260dfb": "för {duration} sedan",
   "20bcb51b72f81d18": "Läs in ändå",
   "ff043b6f11a3c75e": "Filen är för stor för att förhandsgranska.",
   "1cddd78588e82fc5": "Chattar",
@@ -13034,6 +13036,7 @@
   "6753deea17e91bf5": "Delad användning i ChatGPT",
   "47771187e1c5bd14": "Över {reported} av {total} konton",
   "1d841041ae5438ae": "Ingen avläsning",
+  "b06375cc020403e2": "Läst {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,

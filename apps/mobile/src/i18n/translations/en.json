@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "just now",
+  "da9b546545260dfb": "{duration} ago",
   "20bcb51b72f81d18": "Load anyway",
   "ff043b6f11a3c75e": "This file is too large to preview.",
   "1cddd78588e82fc5": "Chats",
@@ -12932,6 +12934,7 @@
   "6753deea17e91bf5": "ChatGPT shared usage",
   "47771187e1c5bd14": "Across {reported} of {total} accounts",
   "1d841041ae5438ae": "No reading",
+  "b06375cc020403e2": "As of {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,

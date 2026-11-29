@@ -1,4 +1,6 @@
 {
+  "7a96450181b3a7e1": "ahora mismo",
+  "da9b546545260dfb": "hace {duration}",
   "20bcb51b72f81d18": "Cargar de todos modos",
   "ff043b6f11a3c75e": "Este archivo es demasiado grande para la vista previa.",
   "1cddd78588e82fc5": "Chats",
@@ -13142,6 +13144,7 @@
   "6753deea17e91bf5": "Uso compartido de ChatGPT",
   "47771187e1c5bd14": "En {reported} de {total} cuentas",
   "1d841041ae5438ae": "Sin lectura",
+  "b06375cc020403e2": "Lectura: {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,
