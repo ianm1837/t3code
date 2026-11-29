@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -94,25 +95,92 @@ export const claudeLoginAccount = (identity: ClaudeLoginIdentity) =>
     })),
   );
 
+const parseClaudeLoginToken = (contents: string) =>
+  decodeCredentials(contents).pipe(
+    Effect.map((credentials) => {
+      const oauth = credentials.claudeAiOauth;
+      const accessToken = nonEmpty(oauth?.accessToken);
+      if (!accessToken) return undefined;
+      return {
+        accessToken,
+        expiresAt: oauth?.expiresAt,
+        accountUuid: nonEmpty(oauth?.accountUuid),
+        organizationUuid: nonEmpty(oauth?.organizationUuid),
+      } satisfies ClaudeLoginToken;
+    }),
+    Effect.orElseSucceed(() => undefined),
+  );
+
 export const readClaudeLoginToken = Effect.fn("readClaudeLoginToken")(function* (
   credentialsDir: string,
 ) {
   if ((yield* HostProcess.Platform) === "darwin") return undefined;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const credentials = yield* fs.readFileString(path.join(credentialsDir, ".credentials.json")).pipe(
-    Effect.flatMap(decodeCredentials),
+  return yield* fs.readFileString(path.join(credentialsDir, ".credentials.json")).pipe(
+    Effect.flatMap(parseClaudeLoginToken),
     Effect.orElseSucceed(() => undefined),
   );
-  const oauth = credentials?.claudeAiOauth;
-  const accessToken = nonEmpty(oauth?.accessToken);
-  if (!accessToken) return undefined;
+});
+
+export interface ClaudeKeychainResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly timedOut: boolean;
+}
+
+export type ClaudeKeychainRunner = (input: {
+  readonly args: ReadonlyArray<string>;
+}) => Effect.Effect<ClaudeKeychainResult | undefined>;
+
+const KEYCHAIN_ACCOUNT = /^[a-zA-Z0-9._-]+$/;
+const HEX_TEXT = /^(?:[0-9a-fA-F]{2})+$/;
+
+export const claudeKeychainItem = Effect.fn("claudeKeychainItem")(function* ({
+  secureStorageDir,
+  user,
+}: {
+  readonly secureStorageDir: string;
+  readonly user: string | undefined;
+}) {
+  const suffix = (yield* sha256Hex(secureStorageDir.normalize("NFC"))).slice(0, 8);
   return {
-    accessToken,
-    expiresAt: oauth?.expiresAt,
-    accountUuid: nonEmpty(oauth?.accountUuid),
-    organizationUuid: nonEmpty(oauth?.organizationUuid),
-  } satisfies ClaudeLoginToken;
+    service: `Claude Code-credentials-${suffix}`,
+    account: user && KEYCHAIN_ACCOUNT.test(user) ? user : "claude-code-user",
+  };
+});
+
+const keychainContents = (stdout: string) => {
+  const trimmed = stdout.trim();
+  if (!HEX_TEXT.test(trimmed)) return trimmed;
+  const decoded = Hex.decodeString(trimmed);
+  return Result.isSuccess(decoded) ? decoded.success : trimmed;
+};
+
+export const makeClaudeKeychainToken = Effect.fn("makeClaudeKeychainToken")(function* ({
+  service,
+  account,
+  run,
+}: {
+  readonly service: string;
+  readonly account: string;
+  readonly run: ClaudeKeychainRunner;
+}) {
+  const retryAt = yield* SynchronizedRef.make(0);
+  return SynchronizedRef.modifyEffect(retryAt, (allowedAt) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (now < allowedAt) return [undefined, allowedAt] as const;
+      const result = yield* run({
+        args: ["find-generic-password", "-a", account, "-w", "-s", service],
+      });
+      const token =
+        result && result.code === 0 && !result.timedOut
+          ? yield* parseClaudeLoginToken(keychainContents(result.stdout))
+          : undefined;
+      return token ? ([token, 0] as const) : ([undefined, now + CLAUDE_LOGIN_RECHECK_MS] as const);
+    }),
+  );
 });
 
 export const claudeLoginTokenUsable = ({
@@ -143,7 +211,7 @@ const readStampedAccount = Effect.fn("readStampedClaudeAccount")(function* ({
   readonly token: ClaudeLoginToken;
   readonly accountConfigPath: string;
 }) {
-  if (!token.accountUuid) return undefined;
+  if (!token.accountUuid || !token.organizationUuid) return undefined;
   const fs = yield* FileSystem.FileSystem;
   const account = yield* fs.readFileString(accountConfigPath).pipe(
     Effect.flatMap(decodeAccountConfig),
@@ -154,7 +222,7 @@ const readStampedAccount = Effect.fn("readStampedClaudeAccount")(function* ({
   return {
     accountUuid: token.accountUuid,
     email: nonEmpty(account?.emailAddress),
-    organizationUuid: token.organizationUuid ?? nonEmpty(account?.organizationUuid),
+    organizationUuid: token.organizationUuid,
   } satisfies ClaudeLoginIdentity;
 });
 
@@ -229,17 +297,17 @@ interface CachedIdentity {
 }
 
 export const makeClaudeLoginIdentity = Effect.fn("makeClaudeLoginIdentity")(function* ({
-  credentialsDir,
+  readToken,
   accountConfigPath,
 }: {
-  readonly credentialsDir: string;
+  readonly readToken: Effect.Effect<ClaudeLoginToken | undefined>;
   readonly accountConfigPath: string;
 }) {
   const cache = yield* SynchronizedRef.make<CachedIdentity | undefined>(undefined);
   return (version: string | undefined) =>
     SynchronizedRef.modifyEffect(cache, (cached) =>
       Effect.gen(function* () {
-        const token = yield* readClaudeLoginToken(credentialsDir);
+        const token = yield* readToken;
         if (!token) return [undefined, cached] as const;
         const stamped = yield* readStampedAccount({ token, accountConfigPath });
         if (stamped) return [stamped, cached] as const;
