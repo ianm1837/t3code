@@ -22045,6 +22045,8 @@
   "2ddc8e12899a5f25": "Usar crédito",
   "c4c9c841ec93cf5c": "Lectura",
   "0e0e9bdbe41da326": "leído {age}",
+  "60d7242ef1afe453": "Segmento {index}, {name}, límite de 0 $",
+  "dca1988e2d9eb1d2": "Segmento {index}, {name}, sin lectura",
   "1d841041ae5438ae": "Sin lectura",
   "47771187e1c5bd14": "En {reported} de {total} cuentas",
   "41f3328940bf1211": ["Cuenta ", ["initials"]],
