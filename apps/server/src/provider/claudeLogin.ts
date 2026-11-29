@@ -13,14 +13,9 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { withClaudeHeaders } from "./claudeResetCredits.ts";
-import { CLAUDE_LOGIN_RECHECK_MS } from "./claudeUsageLimits.ts";
 
 const API_BASE = "https://api.anthropic.com";
-const FABLE_READING_MODEL = "claude-fable-5-2";
-const HAIKU_READING_MODEL = "claude-haiku-5-5";
-const FALLBACK_STATUSES = new Set([400, 403, 404, 429, 529]);
-const fallsBackFromFable = (status: number) => FALLBACK_STATUSES.has(status) || status >= 500;
-const NO_HEADERS: Readonly<Record<string, string | undefined>> = {};
+const CLAUDE_LOGIN_RECHECK_MS = 30 * 60 * 1000;
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
 const Credentials = Schema.Struct({
@@ -75,7 +70,7 @@ export interface ClaudeLoginToken {
 
 const nonEmpty = (value: string | undefined) => value?.trim() || undefined;
 
-const sha256Hex = Effect.fnUntraced(function* (text: string) {
+export const sha256Hex = Effect.fnUntraced(function* (text: string) {
   return Hex.encode(
     yield* (yield* Digest.Digest).digest(Digest.sha256, new TextEncoder().encode(text)),
   );
@@ -218,7 +213,7 @@ export const claudeLoginTokenUsable = ({
   readonly now: number;
 }) => token.expiresAt === undefined || token.expiresAt > now + TOKEN_EXPIRY_MARGIN_MS;
 
-function parseRetryAfterMs({
+export function claudeRetryAfterMs({
   value,
   now,
 }: {
@@ -253,7 +248,7 @@ const fetchClaudeProfile = Effect.fn("fetchClaudeProfile")(
     if (response.status !== 200) {
       return {
         identity: undefined,
-        retryAfterMs: parseRetryAfterMs({
+        retryAfterMs: claudeRetryAfterMs({
           value: response.headers["retry-after"],
           now: yield* Clock.currentTimeMillis,
         }),
@@ -271,57 +266,6 @@ const fetchClaudeProfile = Effect.fn("fetchClaudeProfile")(
   },
   Effect.timeout("10 seconds"),
   Effect.orElseSucceed(() => ({ identity: undefined, retryAfterMs: undefined })),
-);
-
-const sendHeaderReading = Effect.fn("sendClaudeHeaderReading")(function* ({
-  token,
-  version,
-  model,
-}: {
-  readonly token: string;
-  readonly version: string;
-  readonly model: string;
-}) {
-  const client = yield* HttpClient.HttpClient;
-  const response = yield* client.execute(
-    HttpClientRequest.post(`${API_BASE}/v1/messages`).pipe(
-      withClaudeHeaders(token, version),
-      HttpClientRequest.setHeaders({ "anthropic-version": "2023-06-01", "x-app": "cli" }),
-      HttpClientRequest.bodyJsonUnsafe({
-        model,
-        max_tokens: 1,
-        system: [
-          { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
-        ],
-        messages: [{ role: "user", content: "hi" }],
-      }),
-    ),
-  );
-  yield* response.text.pipe(Effect.ignore);
-  return { status: response.status, headers: response.headers };
-});
-
-export const readClaudeRateLimitHeaders = Effect.fn("readClaudeRateLimitHeaders")(
-  function* ({ token, version }: { readonly token: string; readonly version: string }) {
-    const preferred = yield* sendHeaderReading({ token, version, model: FABLE_READING_MODEL });
-    const fallback = fallsBackFromFable(preferred.status)
-      ? yield* sendHeaderReading({ token, version, model: HAIKU_READING_MODEL })
-      : undefined;
-    const headers = fallback ? { ...preferred.headers, ...fallback.headers } : preferred.headers;
-    const status = (fallback ?? preferred).status;
-    return {
-      headers,
-      retryAfterMs:
-        status === 429
-          ? parseRetryAfterMs({
-              value: headers["retry-after"],
-              now: yield* Clock.currentTimeMillis,
-            })
-          : undefined,
-    };
-  },
-  Effect.timeout("30 seconds"),
-  Effect.orElseSucceed(() => ({ headers: NO_HEADERS, retryAfterMs: undefined })),
 );
 
 export interface ClaudeLoginResolution {

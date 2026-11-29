@@ -32,6 +32,7 @@ import {
   ServerSettings,
   ServerProvider,
   type ServerProviderSlashCommand,
+  type ServerProviderUsageLimits,
   type ServerProviderUpdateState,
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts";
@@ -50,7 +51,6 @@ import {
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
-import { claudeReadingAsOf } from "./claudeUsageLimits.ts";
 import type { ClaudeLoginAccount } from "./claudeLogin.ts";
 import {
   checkClaudeProviderStatus,
@@ -337,7 +337,6 @@ type TestClaudeCapabilities = {
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ModelInfo>;
   readonly workspaceId?: ClaudeCapabilitiesProbe["workspaceId"];
-  readonly usage?: NonNullable<ClaudeCapabilitiesProbe["usage"]>;
 };
 
 function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
@@ -3747,20 +3746,19 @@ it.layer(
             email: "personal@example.com",
             workspaceId: "22222222-2222-2222-2222-222222222222",
           };
-          const configLoginCredits = () => Effect.succeed({ availableCount: 1 });
           const settings = { ...defaultClaudeSettings, homePath: configDir };
           const separateStorage = { CLAUDE_SECURESTORAGE_CONFIG_DIR: storageDir };
           const check = ({
             subscriptionType,
             sharedEmail,
             environment = {},
-            loginReading,
+            usageLimits,
             account,
           }: {
             readonly subscriptionType: string;
             readonly sharedEmail: string;
             readonly environment?: NodeJS.ProcessEnv;
-            readonly loginReading?: ReturnType<typeof reading>;
+            readonly usageLimits: ServerProviderUsageLimits;
             readonly account: ClaudeLoginAccount | undefined;
           }) =>
             checkClaudeProviderStatus(
@@ -3771,26 +3769,31 @@ it.layer(
                 subscriptionType,
                 tokenSource: "claude.ai",
                 apiProvider: "firstParty",
-                usage: {
-                  rate_limits_available: true,
-                  rate_limits: { five_hour: { utilization: 10, resets_at: null } },
-                },
               }),
               environment,
               undefined,
               undefined,
-              undefined,
-              configLoginCredits,
-              {
-                reading: () => Effect.succeed(loginReading),
-                account: () =>
-                  Effect.succeed(account === undefined ? undefined : { account, verified: true }),
-              },
+              () =>
+                Effect.succeed({
+                  account,
+                  usageLimits: account
+                    ? { ...usageLimits, credentialFingerprint: account.credentialFingerprint }
+                    : usageLimits,
+                }),
             );
+          const workReading = {
+            ...reading("2026-11-04T09:00:00.000Z", 10),
+            resetCredits: { availableCount: 1 },
+          };
           const fwdev = [
             [
               "claudeAgent",
-              yield* check({ subscriptionType: "max", sharedEmail: work.email, account: work }),
+              yield* check({
+                subscriptionType: "max",
+                sharedEmail: work.email,
+                usageLimits: workReading,
+                account: work,
+              }),
             ],
             [
               "claude-personal",
@@ -3798,7 +3801,7 @@ it.layer(
                 subscriptionType: "max",
                 sharedEmail: work.email,
                 environment: separateStorage,
-                loginReading: reading("2026-11-04T10:00:00.000Z", 70),
+                usageLimits: reading("2026-11-04T10:00:00.000Z", 70),
                 account: personal,
               }),
             ],
@@ -3809,6 +3812,7 @@ it.layer(
               yield* check({
                 subscriptionType: "max",
                 sharedEmail: "contact@example.com",
+                usageLimits: workReading,
                 account: work,
               }),
             ],
@@ -3818,7 +3822,7 @@ it.layer(
                 subscriptionType: "max",
                 sharedEmail: "contact@example.com",
                 environment: separateStorage,
-                loginReading: reading("2026-11-04T11:00:00.000Z", 60),
+                usageLimits: reading("2026-11-04T11:00:00.000Z", 60),
                 account: personal,
               }),
             ],
@@ -3869,26 +3873,16 @@ it.layer(
               [personal.email, personal.workspaceId, personal.credentialFingerprint],
             ],
           );
-          const asOf = claudeReadingAsOf({
-            checkedAt: "2026-11-04T10:00:00.000Z",
-            now: DateTime.toEpochMillis(yield* DateTime.now),
-          });
-          assert.strictEqual(fwdev[1][1].auth.label, `Claude Max Subscription · as of ${asOf}`);
-
           const unread = yield* check({
             subscriptionType: "pro",
             sharedEmail: work.email,
             environment: separateStorage,
+            usageLimits: { checkedAt: "2026-11-04T12:00:00.000Z", windows: [] },
             account: { credentialFingerprint: "unread-login" },
           });
           assert.strictEqual(unread.auth.label, "Claude Pro Subscription");
           assert.strictEqual(unread.auth.email, undefined);
           assert.strictEqual(unread.usageLimits?.credentialFingerprint, "unread-login");
-          assert.deepStrictEqual(unread.usageLimits?.windows, []);
-          assert.deepStrictEqual(unread.usageLimits?.unavailable, {
-            reason: "probeFailed",
-            message: "No reading yet. Updates after your next reply on this account.",
-          });
         }).pipe(
           Effect.provide(
             layerMockSpawner((args) => {
@@ -3939,9 +3933,15 @@ it.layer(
               environment,
               undefined,
               undefined,
-              undefined,
-              undefined,
-              { account: () => Effect.succeed({ account, verified: true }) },
+              () =>
+                Effect.succeed({
+                  account,
+                  usageLimits: {
+                    checkedAt: "2026-11-04T12:00:00.000Z",
+                    windows: [],
+                    credentialFingerprint: account.credentialFingerprint,
+                  },
+                }),
             );
             return [status.auth.email, status.usageLimits?.credentialFingerprint];
           });
@@ -3988,47 +3988,6 @@ it.layer(
             }),
           ),
         ),
-    );
-
-    it.effect("reads a separate login's saved reading even when its account is not verified", () =>
-      Effect.gen(function* () {
-        const reads: Array<string | undefined> = [];
-        yield* checkClaudeProviderStatus(
-          defaultClaudeSettings,
-          claudeCapabilities({
-            email: "work@example.com",
-            tokenSource: "claude.ai",
-            apiProvider: "firstParty",
-            subscriptionType: "max",
-          }),
-          { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/home/dev/.claude-personal" },
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          {
-            account: () =>
-              Effect.succeed({
-                account: { credentialFingerprint: "machine-only" },
-                verified: false,
-              }),
-            reading: ({ credentialFingerprint }) =>
-              Effect.sync(() => {
-                reads.push(credentialFingerprint);
-                return undefined;
-              }),
-          },
-        );
-        assert.deepStrictEqual(reads, [undefined]);
-      }).pipe(
-        Effect.provide(
-          layerMockSpawner((args) => {
-            const joined = args.join(" ");
-            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
-            throw new Error(`Unexpected args: ${joined}`);
-          }),
-        ),
-      ),
     );
 
     it.effect("keeps a CLI that says nothing about its account authenticated", () =>
