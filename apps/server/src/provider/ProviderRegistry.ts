@@ -37,6 +37,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
+import { UsageRefreshRequested } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
@@ -1817,6 +1818,7 @@ export const layer = Layer.effect(
       ),
       refreshUsageLimits: (instanceId, options) =>
         refreshUsageLimits(instanceId, options).pipe(
+          Effect.provideService(UsageRefreshRequested, true),
           Effect.catchCause(recoverRefreshFailure),
           Effect.asVoid,
         ),

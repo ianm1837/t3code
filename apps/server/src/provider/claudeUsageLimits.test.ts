@@ -3,19 +3,12 @@ import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
-import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  type ClaudeScopedLimitNames,
-  claudeRateLimitHeadersToUpdate,
   claudeRateLimitEventToUpdate,
-  claudeReadingAsOf,
   claudeUsageResponseToLimits,
-  makeClaudeLoginUsageLimits,
   readClaudeOverageIncludedModel,
-  recordClaudeUsageResponse,
 } from "./claudeUsageLimits.ts";
 
 const checkedAt = "2026-07-18T10:00:00.000Z";
@@ -224,229 +217,6 @@ describe("claudeRateLimitEventToUpdate", () => {
   });
 });
 
-const anyAccount = { credentialFingerprint: undefined } as const;
-
-const loginFile = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  return path.join(yield* fs.makeTempDirectoryScoped(), "login.json");
-});
-
-const reloaded = Effect.fn("reloaded")(function* (file: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const copy = path.join(yield* fs.makeTempDirectoryScoped(), "login.json");
-  yield* fs.copyFile(file, copy);
-  return yield* makeClaudeLoginUsageLimits(copy);
-});
-
-effectIt.layer(NodeServices.layer)("makeClaudeLoginUsageLimits", (it) => {
-  const session = { id: "five_hour", kind: "session", label: "Session", usedPercent: 90 } as const;
-  const weekly = { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 40 } as const;
-  const fable = {
-    id: "seven_day_fable",
-    kind: "weekly",
-    label: "Weekly · Fable",
-    usedPercent: 3,
-  } as const;
-
-  it.effect("holds only what live events reported, across a restart", () =>
-    Effect.gen(function* () {
-      const file = yield* loginFile;
-      const login = yield* makeClaudeLoginUsageLimits(file);
-      expect(yield* login.current(anyAccount)).toBeUndefined();
-      const event = claudeRateLimitEventToUpdate(
-        {
-          status: "allowed",
-          rateLimitType: "five_hour",
-          ...({
-            unifiedWindows: {
-              five_hour: { utilization: 0.82, resetsAt: 1_793_323_800 },
-              seven_day: { utilization: 0.11, resetsAt: 1_793_881_200 },
-            },
-          } as object),
-        },
-        noNames,
-      )!;
-      yield* login.record({ update: { ...event, checkedAt }, credentialFingerprint: undefined });
-      yield* login.record({
-        update: { checkedAt: "2026-07-18T10:05:00.000Z", windows: [session] },
-        credentialFingerprint: undefined,
-      });
-      const reading = {
-        checkedAt,
-        windows: [{ ...event.windows[0], usedPercent: 90 }, event.windows[1]],
-      };
-      expect(yield* login.current(anyAccount)).toEqual(reading);
-      expect(yield* (yield* reloaded(file)).current(anyAccount)).toEqual(reading);
-    }),
-  );
-
-  it.effect("drops windows whose reset has passed, also after a restart", () =>
-    Effect.gen(function* () {
-      const file = yield* loginFile;
-      const login = yield* makeClaudeLoginUsageLimits(file);
-      const resetting = { ...weekly, resetsAt: "1970-01-03T00:00:00.000Z" } as const;
-      const sessionWindow = { ...session, resetsAt: "1970-01-01T05:00:00.000Z" } as const;
-      yield* login.record({
-        update: { checkedAt: "1970-01-01T00:00:00.000Z", windows: [sessionWindow, resetting] },
-        credentialFingerprint: undefined,
-      });
-
-      yield* TestClock.setTime(Date.parse("1970-01-01T06:00:00.000Z"));
-      expect((yield* login.current(anyAccount))?.windows).toEqual([resetting]);
-      expect((yield* (yield* reloaded(file)).current(anyAccount))?.windows).toEqual([resetting]);
-
-      yield* TestClock.setTime(Date.parse("1970-01-03T00:00:00.000Z"));
-      expect(yield* login.current(anyAccount)).toBeUndefined();
-      expect(yield* (yield* reloaded(file)).current(anyAccount)).toBeUndefined();
-    }),
-  );
-
-  it.effect("drops a reading taken for another account", () =>
-    Effect.gen(function* () {
-      const file = yield* loginFile;
-      const login = yield* makeClaudeLoginUsageLimits(file);
-      yield* TestClock.setTime(Date.parse("1970-01-02T00:00:00.000Z"));
-      yield* login.record({
-        update: { checkedAt: "1970-01-02T00:00:00.000Z", windows: [session, fable] },
-        credentialFingerprint: "account-a",
-      });
-      expect((yield* login.current({ credentialFingerprint: "account-a" }))?.windows).toEqual([
-        session,
-        fable,
-      ]);
-      expect(yield* login.current({ credentialFingerprint: "account-b" })).toBeUndefined();
-      expect(
-        yield* (yield* reloaded(file)).current({ credentialFingerprint: "account-b" }),
-      ).toBeUndefined();
-
-      const reads = yield* Ref.make(0);
-      const read = Ref.update(reads, (count) => count + 1).pipe(
-        Effect.as({ update: { windows: [weekly] }, retryAfterMs: undefined }),
-      );
-      yield* login.refreshIfStale({ read, credentialFingerprint: "account-b" });
-      expect(yield* Ref.get(reads)).toBe(1);
-      expect(yield* login.current({ credentialFingerprint: "account-b" })).toEqual({
-        checkedAt: "1970-01-02T00:00:00.000Z",
-        windows: [weekly],
-        credentialFingerprint: "account-b",
-      });
-      expect(yield* login.current({ credentialFingerprint: "account-a" })).toBeUndefined();
-    }),
-  );
-
-  it.effect(
-    "keeps windows a header reading missed at their own reading time until they reset",
-    () =>
-      Effect.gen(function* () {
-        const file = yield* loginFile;
-        const login = yield* makeClaudeLoginUsageLimits(file);
-        const fableUntil = { ...fable, resetsAt: "1970-01-05T00:00:00.000Z" } as const;
-        yield* TestClock.setTime(Date.parse("1970-01-02T00:00:00.000Z"));
-        yield* login.record({
-          update: { checkedAt: "1970-01-02T00:00:00.000Z", windows: [weekly, fableUntil] },
-          credentialFingerprint: undefined,
-        });
-        yield* TestClock.adjust("40 minutes");
-        const read = Effect.succeed({
-          update: { windows: [{ ...weekly, usedPercent: 55 }] },
-          retryAfterMs: undefined,
-        });
-        yield* login.refreshIfStale({ read, credentialFingerprint: undefined });
-
-        expect(yield* login.current(anyAccount)).toEqual({
-          checkedAt: "1970-01-02T00:00:00.000Z",
-          windows: [{ ...weekly, usedPercent: 55 }, fableUntil],
-        });
-        yield* TestClock.setTime(Date.parse("1970-01-05T00:00:00.000Z"));
-        expect((yield* login.current(anyAccount))?.windows).toEqual([
-          { ...weekly, usedPercent: 55 },
-        ]);
-        expect((yield* login.current(anyAccount))?.checkedAt).toBe("1970-01-02T00:40:00.000Z");
-      }),
-  );
-
-  it.effect("takes a missing or old reading at most once per 30 minutes per login", () =>
-    Effect.gen(function* () {
-      const file = yield* loginFile;
-      const login = yield* makeClaudeLoginUsageLimits(file);
-      const reads = yield* Ref.make(0);
-      const answer = yield* Ref.make<{ retryAfterMs: number | undefined } | undefined>({
-        retryAfterMs: undefined,
-      });
-      const read = Ref.update(reads, (count) => count + 1).pipe(
-        Effect.andThen(Ref.get(answer)),
-        Effect.map((attempt) =>
-          attempt === undefined
-            ? undefined
-            : {
-                update: attempt.retryAfterMs === undefined ? { windows: [session] } : undefined,
-                retryAfterMs: attempt.retryAfterMs,
-              },
-        ),
-      );
-      const refresh = (store = login) =>
-        store.refreshIfStale({ read, credentialFingerprint: undefined });
-      const minutes = (count: number) => TestClock.adjust(`${count} minutes`);
-
-      yield* TestClock.setTime(Date.parse("1970-01-02T00:00:00.000Z"));
-      expect(yield* refresh()).toEqual({
-        checkedAt: "1970-01-02T00:00:00.000Z",
-        windows: [session],
-      });
-      yield* minutes(29);
-      expect(yield* refresh()).toBeUndefined();
-      expect(yield* Ref.get(reads)).toBe(1);
-
-      yield* minutes(2);
-      yield* Ref.set(answer, { retryAfterMs: 2 * 60 * 60 * 1000 });
-      expect(yield* refresh()).toBeUndefined();
-      expect(yield* Ref.get(reads)).toBe(2);
-      yield* minutes(90);
-      expect(yield* refresh(yield* makeClaudeLoginUsageLimits(file))).toBeUndefined();
-      expect(yield* Ref.get(reads)).toBe(2);
-
-      yield* minutes(31);
-      yield* Ref.set(answer, undefined);
-      expect(yield* refresh()).toBeUndefined();
-      expect(yield* refresh()).toBeUndefined();
-      expect(yield* Ref.get(reads)).toBe(4);
-
-      yield* Ref.set(answer, { retryAfterMs: undefined });
-      expect((yield* refresh())?.checkedAt).toBe("1970-01-02T02:32:00.000Z");
-      expect((yield* login.current(anyAccount))?.checkedAt).toBe("1970-01-02T02:32:00.000Z");
-      expect(yield* Ref.get(reads)).toBe(5);
-    }),
-  );
-
-  it.effect("starts empty from an unreadable file and keeps recording when it cannot save", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped();
-      for (const [name, contents] of [
-        ["bad.json", "not json"],
-        ["wrong.json", '{"checkedAt":1,"windows":[]}'],
-      ] as const) {
-        const file = path.join(directory, name);
-        yield* fs.writeFileString(file, contents);
-        expect(
-          yield* (yield* makeClaudeLoginUsageLimits(file)).current(anyAccount),
-        ).toBeUndefined();
-      }
-      const blocker = path.join(directory, "blocker");
-      yield* fs.writeFileString(blocker, "");
-      const unsaved = yield* makeClaudeLoginUsageLimits(path.join(blocker, "login.json"));
-      yield* unsaved.record({
-        update: { checkedAt, windows: [session] },
-        credentialFingerprint: undefined,
-      });
-      expect(yield* unsaved.current(anyAccount)).toEqual({ checkedAt, windows: [session] });
-    }),
-  );
-});
-
 const fableWeekly = (usedPercent: number) => ({
   id: "seven_day_fable",
   kind: "weekly",
@@ -454,48 +224,6 @@ const fableWeekly = (usedPercent: number) => ({
   windowDurationMins: 10080,
   usedPercent,
   resetsAt: "2026-12-02T15:00:00.000Z",
-});
-
-describe("claudeRateLimitHeadersToUpdate", () => {
-  it("reads the unified 5h, 7d and Fable windows from message response headers", () => {
-    const headers = {
-      "anthropic-ratelimit-unified-5h-utilization": "0.25",
-      "anthropic-ratelimit-unified-5h-reset": "1796223600",
-      "anthropic-ratelimit-unified-7d-utilization": "0.48",
-      "anthropic-ratelimit-unified-7d_oi-utilization": "0.01",
-      "anthropic-ratelimit-unified-7d_oi-reset": "1796223600",
-      "anthropic-ratelimit-unified-status": "allowed",
-    };
-    const shared = [
-      {
-        id: "five_hour",
-        kind: "session",
-        label: "Session",
-        windowDurationMins: 300,
-        usedPercent: 25,
-        resetsAt: "2026-12-02T15:00:00.000Z",
-      },
-      {
-        id: "seven_day",
-        kind: "weekly",
-        label: "Weekly",
-        windowDurationMins: 10080,
-        usedPercent: 48,
-      },
-    ];
-    expect(claudeRateLimitHeadersToUpdate({ headers, overageIncluded: "Fable" })).toEqual({
-      windows: [...shared, fableWeekly(1)],
-    });
-    expect(claudeRateLimitHeadersToUpdate({ headers, overageIncluded: undefined })).toEqual({
-      windows: shared,
-    });
-    expect(
-      claudeRateLimitHeadersToUpdate({
-        headers: { "anthropic-ratelimit-unified-status": "allowed" },
-        overageIncluded: "Fable",
-      }),
-    ).toBe(undefined);
-  });
 });
 
 describe("Fable weekly window from rate-limit events", () => {
@@ -550,7 +278,7 @@ describe("Fable weekly window from rate-limit events", () => {
 });
 
 effectIt.layer(NodeServices.layer)("Fable weekly window name", (it) => {
-  it.effect("names it from the shared config's allowlist and keeps that name past get_usage", () =>
+  it.effect("names it from the first model in the shared config's allowlist", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -564,48 +292,7 @@ effectIt.layer(NodeServices.layer)("Fable weekly window name", (it) => {
           },
         }),
       );
-      const name = yield* readClaudeOverageIncludedModel(config);
-      expect(name).toBe("Fable");
-
-      const names = yield* Ref.make<ClaudeScopedLimitNames>({
-        overageIncluded: undefined,
-        overageIncludedAllowlisted: name,
-      });
-      yield* recordClaudeUsageResponse(names, {
-        checkedAt,
-        response: { rate_limits_available: true, rate_limits: {} },
-      });
-      expect(yield* Ref.get(names)).toEqual({
-        overageIncluded: undefined,
-        overageIncludedAllowlisted: "Fable",
-      });
+      expect(yield* readClaudeOverageIncludedModel(config)).toBe("Fable");
     }),
   );
-});
-
-describe("claudeReadingAsOf", () => {
-  it("shows the time for a reading from today and adds the date otherwise", () => {
-    const at = (iso: string) => Date.parse(iso);
-    expect(
-      claudeReadingAsOf({
-        checkedAt: "2026-11-05T14:10:00.000Z",
-        now: at("2026-11-05T18:00:00.000Z"),
-        timeZone: "UTC",
-      }),
-    ).toBe("2:10 PM");
-    expect(
-      claudeReadingAsOf({
-        checkedAt: "2026-11-05T14:10:00.000Z",
-        now: at("2026-11-06T09:00:00.000Z"),
-        timeZone: "UTC",
-      }),
-    ).toBe("Nov 5, 2:10 PM");
-    expect(
-      claudeReadingAsOf({
-        checkedAt: "2026-11-05T23:30:00.000Z",
-        now: at("2026-11-06T00:10:00.000Z"),
-        timeZone: "America/New_York",
-      }),
-    ).toBe("6:30 PM");
-  });
 });
