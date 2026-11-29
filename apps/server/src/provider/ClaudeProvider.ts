@@ -550,6 +550,41 @@ const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
   ),
 );
 
+export const claudeApiBaseUrl = Effect.fn("claudeApiBaseUrl")(function* ({
+  settings,
+  cwd,
+  environment,
+}: {
+  readonly settings: ClaudeSettings;
+  readonly cwd: string | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  return (
+    (yield* readClaudeSettingsEnv(settings, cwd, environment)).ANTHROPIC_BASE_URL ??
+    environment.ANTHROPIC_BASE_URL
+  );
+});
+
+export const claudeUsesSavedLogin = ({
+  capabilities,
+  environment,
+  baseUrl,
+}: {
+  readonly capabilities: Pick<
+    ClaudeCapabilitiesProbe,
+    "subscriptionType" | "apiKeySource" | "apiProvider"
+  >;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly baseUrl: string | undefined;
+}) =>
+  Boolean(capabilities.subscriptionType) &&
+  !hasApiKey(capabilities.apiKeySource) &&
+  (capabilities.apiProvider === undefined || capabilities.apiProvider === "firstParty") &&
+  !environment.CLAUDE_CODE_OAUTH_TOKEN?.trim() &&
+  !environment.ANTHROPIC_API_KEY?.trim() &&
+  !environment.ANTHROPIC_AUTH_TOKEN?.trim() &&
+  customClaudeApiEndpointHost(baseUrl) === undefined;
+
 export const claudeSecureStorageDir = (environment: NodeJS.ProcessEnv | undefined) =>
   environment?.CLAUDE_SECURESTORAGE_CONFIG_DIR?.trim() || undefined;
 
@@ -788,12 +823,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
   resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
   login?: {
-    readonly reading?: (
-      version: string | undefined,
-    ) => Effect.Effect<ServerProviderUsageLimits | undefined>;
-    readonly account: (
-      version: string | undefined,
-    ) => Effect.Effect<ClaudeLoginAccount | undefined>;
+    readonly reading?: (input: {
+      readonly version: string | undefined;
+      readonly credentialFingerprint: string | undefined;
+      readonly refresh: boolean;
+    }) => Effect.Effect<ServerProviderUsageLimits | undefined>;
+    readonly account: (input: {
+      readonly version: string | undefined;
+    }) => Effect.Effect<ClaudeLoginAccount | undefined>;
   },
 ): Effect.fn.Return<
   ServerProviderDraft,
@@ -951,8 +988,11 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // First-party account fields cannot verify custom endpoint credentials.
   const baseUrl =
     capabilities.settingsBaseUrl ??
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
-    resolvedEnvironment.ANTHROPIC_BASE_URL;
+    (yield* claudeApiBaseUrl({
+      settings: claudeSettings,
+      cwd,
+      environment: resolvedEnvironment,
+    }));
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
@@ -993,8 +1033,21 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
   const separateLogin = claudeSecureStorageDir(resolvedEnvironment) !== undefined;
+  const savedLogin = claudeUsesSavedLogin({
+    capabilities,
+    environment: resolvedEnvironment,
+    baseUrl,
+  });
+  const loginVersion = parsedVersion ?? undefined;
+  const account = login && savedLogin ? yield* login.account({ version: loginVersion }) : undefined;
   const loginReading =
-    separateLogin && login?.reading ? yield* login.reading(parsedVersion ?? undefined) : undefined;
+    separateLogin && login?.reading
+      ? yield* login.reading({
+          version: loginVersion,
+          credentialFingerprint: account?.credentialFingerprint,
+          refresh: savedLogin,
+        })
+      : undefined;
   const usageLimits = separateLogin
     ? (loginReading ??
       makeUnavailableUsageLimits({
@@ -1013,8 +1066,6 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
             response: capabilities.usage,
             checkedAt: usageCheckedAt,
           }).limits;
-  const account =
-    login && !customApiEndpoint ? yield* login.account(parsedVersion ?? undefined) : undefined;
   const reportedAccount =
     account ??
     (separateLogin ? {} : { email: capabilities.email, workspaceId: capabilities.workspaceId });

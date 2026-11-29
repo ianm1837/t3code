@@ -95,7 +95,7 @@ const fileIdentity = Effect.fn("fileIdentity")(function* ({
     Effect.provideService(FileSystem.FileSystem, yield* FileSystem.FileSystem),
     Effect.provideService(Path.Path, yield* Path.Path),
   );
-  return yield* makeClaudeLoginIdentity({ readToken, accountConfigPath });
+  return yield* makeClaudeLoginIdentity({ key: `file\0${dir}`, readToken, accountConfigPath });
 });
 
 const keychainRunner = (answers: Array<ClaudeKeychainResult | undefined>) => {
@@ -134,18 +134,27 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
 
         const expected = {
-          accountUuid: personal.uuid,
-          email: personal.email,
-          organizationUuid: personal.organization,
+          identity: {
+            accountUuid: personal.uuid,
+            email: personal.email,
+            organizationUuid: personal.organization,
+          },
+          accessToken: "personal-token",
         };
         expect(yield* resolve).toEqual(expected);
         expect(yield* resolve).toEqual(expected);
+        const sameFolder = yield* fileIdentity({ dir, accountConfigPath });
+        expect(
+          yield* sameFolder("2.1.330").pipe(
+            Effect.provideService(HttpClient.HttpClient, server.client),
+          ),
+        ).toEqual(expected);
         expect(server.requests).toEqual([
           "https://api.anthropic.com/api/oauth/profile personal-token",
         ]);
 
         yield* writeLogin({ dir, accessToken: "contact-token" });
-        expect((yield* resolve)?.email).toBe(contact.email);
+        expect((yield* resolve)?.identity.email).toBe(contact.email);
         expect(server.requests).toHaveLength(2);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
     );
@@ -178,11 +187,12 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const resolve = identify("2.1.330").pipe(
           Effect.provideService(HttpClient.HttpClient, server.client),
         );
-        expect(yield* resolve).toEqual({
+        const confirmed = {
           accountUuid: personal.uuid,
           email: personal.email,
           organizationUuid: personal.organization,
-        });
+        };
+        expect(yield* resolve).toEqual({ identity: confirmed, accessToken: "personal-token" });
 
         yield* writeLogin({
           dir,
@@ -190,9 +200,16 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           accountUuid: contact.uuid,
           organizationUuid: contact.organization,
         });
-        expect(yield* resolve).toBeUndefined();
+        expect(yield* resolve).toEqual({
+          identity: {
+            accountUuid: contact.uuid,
+            email: undefined,
+            organizationUuid: contact.organization,
+          },
+          accessToken: "other-token",
+        });
         yield* writeLogin({ dir, accessToken: "unstamped-org-token", accountUuid: personal.uuid });
-        expect(yield* resolve).toBeUndefined();
+        expect(yield* resolve).toEqual({ identity: confirmed, accessToken: undefined });
         expect(server.requests).toEqual([
           "https://api.anthropic.com/api/oauth/profile other-token",
           "https://api.anthropic.com/api/oauth/profile unstamped-org-token",
@@ -228,19 +245,58 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
     );
 
+    it.effect(
+      "keeps the last confirmed account while a rotated or expired token is unconfirmed",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const dir = path.join(root, "login");
+          const server = profileServer({
+            "personal-token": personal,
+            "rotated-token": "rateLimited",
+          });
+          const identify = yield* fileIdentity({
+            dir,
+            accountConfigPath: path.join(root, ".claude.json"),
+          });
+          const resolve = identify("2.1.330").pipe(
+            Effect.provideService(HttpClient.HttpClient, server.client),
+          );
+          yield* writeLogin({ dir, accessToken: "personal-token" });
+          expect((yield* resolve)?.accessToken).toBe("personal-token");
+
+          const kept = {
+            identity: {
+              accountUuid: personal.uuid,
+              email: personal.email,
+              organizationUuid: personal.organization,
+            },
+            accessToken: undefined,
+          };
+          yield* writeLogin({ dir, accessToken: "rotated-token" });
+          expect(yield* resolve).toEqual(kept);
+          yield* writeLogin({ dir, accessToken: "expired-token", expiresAt: 0 });
+          expect(yield* resolve).toEqual(kept);
+          expect(server.requests).toHaveLength(2);
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+    );
+
     it.effect("reads a login from the Keychain item Claude Code names after its dir", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped();
         const item = yield* claudeKeychainItem({
-          secureStorageDir: "/Users/dev/.claude-personal",
+          storageDir: "/Users/dev/.claude-personal",
           user: "dev",
         });
         expect(item).toEqual({ service: "Claude Code-credentials-402de754", account: "dev" });
-        expect(
-          (yield* claudeKeychainItem({ secureStorageDir: "/x", user: "dev user" })).account,
-        ).toBe("claude-code-user");
+        expect(yield* claudeKeychainItem({ storageDir: undefined, user: "dev user" })).toEqual({
+          service: "Claude Code-credentials",
+          account: "claude-code-user",
+        });
 
         const secret = JSON.stringify({
           claudeAiOauth: { accessToken: "personal-token", expiresAt: 86_400_000 },
@@ -252,13 +308,14 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const readToken = yield* makeClaudeKeychainToken({ ...item, run: keychain.run });
         const server = profileServer({ "personal-token": personal });
         const identify = yield* makeClaudeLoginIdentity({
+          key: `keychain\0${root}`,
           readToken,
           accountConfigPath: path.join(root, ".claude.json"),
         });
         expect(
           (yield* identify("2.1.330").pipe(
             Effect.provideService(HttpClient.HttpClient, server.client),
-          ))?.email,
+          ))?.identity.email,
         ).toBe(personal.email);
         expect((yield* readToken)?.accessToken).toBe("personal-token");
         expect(keychain.calls).toEqual([
@@ -272,17 +329,17 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       "stops asking the Keychain for 30 minutes after a missing, denied or stuck read",
       () =>
         Effect.gen(function* () {
-          for (const failure of [
+          for (const [index, failure] of [
             { code: 44, stdout: "", timedOut: false },
             { code: 51, stdout: "", timedOut: false },
             { code: null, stdout: "", timedOut: true },
             { code: 0, stdout: "not json", timedOut: false },
             undefined,
-          ]) {
+          ].entries()) {
             const keychain = keychainRunner([failure]);
             const readToken = yield* makeClaudeKeychainToken({
               service: "Claude Code-credentials-402de754",
-              account: "dev",
+              account: `failing-${index}`,
               run: keychain.run,
             });
             expect(yield* readToken).toBeUndefined();
