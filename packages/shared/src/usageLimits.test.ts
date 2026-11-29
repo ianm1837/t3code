@@ -6,6 +6,7 @@ import {
   type ServerProvider,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { collectLimitNotices } from "./usageLimitsCopy.ts";
@@ -19,12 +20,15 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  isStaleReading,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
+  unreportedPoolAccounts,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { formatReadingAge } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -1081,6 +1085,66 @@ describe("pooled account columns", () => {
       `${secondId}-5h`,
       `${secondId}-weekly`,
     ]);
+  });
+
+  it("lists accounts with no reading only for windows every plan reports, or when stale", () => {
+    const spend = {
+      ...weekly,
+      id: "monthly_spend",
+      kind: "monthly",
+      label: "Extra usage",
+    } as const;
+    const fable = { ...weekly, id: "seven_day_fable", label: "Weekly · Fable" } as const;
+    const max = { ...account("max", [window, weekly, fable, spend]), plan: "Max" };
+    const pro = { ...account("pro", [window, weekly]), plan: "Pro" };
+    const noWeekly = account("no-weekly", [window, fable]);
+    const stale = {
+      ...account("stale", [window]),
+      limits: { checkedAt: "2026-09-02T11:00:00.000Z", windows: [window] },
+    };
+    const [pool] = collectLimitPools([max, pro, noWeekly, stale], now);
+    expect(
+      Object.fromEntries(
+        pool!.windows.map((row) => [
+          row.id,
+          unreportedPoolAccounts({ window: row, now }).map((account) => account.key),
+        ]),
+      ),
+    ).toEqual({
+      five_hour: [],
+      seven_day: ["no-weekly", "stale"],
+      seven_day_fable: ["stale"],
+      monthly_spend: ["stale"],
+    });
+    const codex = ProviderDriverKind.make("codex");
+    const [seats] = collectLimitPools(
+      [
+        { ...account("plan", [{ ...window, id: "primary" }]), driver: codex },
+        { ...account("credits", [{ ...spend, id: "individual" }]), driver: codex },
+      ],
+      now,
+    );
+    expect(
+      seats!.windows.map((row) => unreportedPoolAccounts({ window: row, now }).length),
+    ).toEqual([0, 0]);
+  });
+});
+
+describe("reading age", () => {
+  it.each([
+    [30_000, false, "just now"],
+    [90 * 60_000, false, "1h 30m ago"],
+    [24 * 3_600_000, false, "1d 0h ago"],
+    [24 * 3_600_000 + 60_000, true, "1d 0h ago"],
+  ])("a reading %i ms old is stale: %s, labelled %s", (age, stale, label) => {
+    const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(now - age));
+    expect(isStaleReading({ checkedAt, now })).toBe(stale);
+    expect(formatReadingAge({ checkedAt, now })).toBe(label);
+  });
+
+  it("treats an unparsable time as neither stale nor labelled", () => {
+    expect(isStaleReading({ checkedAt: "not a time", now })).toBe(false);
+    expect(formatReadingAge({ checkedAt: "not a time", now })).toBeNull();
   });
 });
 

@@ -648,6 +648,7 @@ function PoolBar({
   readonly now: number;
 }) {
   const restores = new Map(pool.resets.map((reset) => [reset.member.account.key, reset]));
+  const unreported = unreportedPoolAccounts({ window: pool, now });
   const gt = useGT();
   return (
     <div className="@container/pool min-w-0">
@@ -668,17 +669,23 @@ function PoolBar({
               index={position + 1}
               showAccountName={pool.columns.length > 1}
             />
-          ) : (
+          ) : pool.kind === "monthly" && member.account.limits.zeroSpendCap ? (
             <PlaceholderSegment
               key={member.account.key}
               account={member.account}
               index={position + 1}
             >
-              {pool.kind === "monthly" && member.account.limits.zeroSpendCap
-                ? gt`$0 cap`
-                : gt({ context: "an account reported no usage for this window" })`No reading`}
+              {gt`$0 cap`}
             </PlaceholderSegment>
-          ),
+          ) : unreported.includes(member.account) ? (
+            <PlaceholderSegment
+              key={member.account.key}
+              account={member.account}
+              index={position + 1}
+            >
+              {gt({ context: "an account reported no usage for this window" })`No reading`}
+            </PlaceholderSegment>
+          ) : null,
         )}
       </div>
     </div>
@@ -702,7 +709,7 @@ function PoolWindowCard({
   const m = useMessages();
   const gt = useGT();
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
-  const unreported = unreportedPoolAccounts(pool).length;
+  const unreported = unreportedPoolAccounts({ window: pool, now }).length;
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">

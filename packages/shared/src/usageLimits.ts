@@ -781,11 +781,33 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
   };
 }
 
-export function unreportedPoolAccounts(window: LimitPoolWindow): readonly LimitAccount[] {
-  return window.columns.flatMap((column) =>
-    column.window || (window.kind === "monthly" && column.account.limits.zeroSpendCap)
+function everyPlanReports(window: LimitPoolWindow): boolean {
+  if (window.kind === "session") return true;
+  if (window.kind !== "weekly") return false;
+  return window.members[0]?.account.driver !== "claudeAgent" || window.id === "seven_day";
+}
+
+export function unreportedPoolAccounts({
+  window,
+  now,
+}: {
+  readonly window: LimitPoolWindow;
+  readonly now: number;
+}): readonly LimitAccount[] {
+  const expected = everyPlanReports(window);
+  const reportsSessionOrWeekly = (account: LimitAccount) =>
+    account.limits.windows.some(
+      (reported) => reported.kind === "session" || reported.kind === "weekly",
+    );
+  return window.columns.flatMap(({ account, window: reported }) =>
+    reported ||
+    (window.kind === "monthly" && account.limits.zeroSpendCap) ||
+    !(
+      (expected && reportsSessionOrWeekly(account)) ||
+      isStaleReading({ checkedAt: account.limits.checkedAt, now })
+    )
       ? []
-      : [column.account],
+      : [account],
   );
 }
 
