@@ -41,7 +41,13 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
-import { ClaudeKeychain, claudeKeychainItem } from "./claudeLogin.ts";
+import {
+  ClaudeKeychain,
+  claudeKeychainItem,
+  makeClaudeLoginIdentity,
+  readClaudeLoginToken,
+} from "./claudeLogin.ts";
+import { claudeCredentialFingerprint } from "./ClaudeProvider.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
@@ -936,7 +942,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             : { code: 44, stdout: "", timedOut: false },
         );
     });
-    return { client, requests, instance, keychain };
+    return { client, requests, instance, keychain, storageDir };
   });
 
   it.live.skipIf(windowsHost)(
@@ -1065,6 +1071,90 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           logins.requests.filter((request) => request.startsWith("/api/oauth/profile")),
         ).toEqual([]);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "does not probe or label a re-signed-in Claude login until its new token is confirmed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const logins = yield* makeSharedConfigLogins();
+        const confirm = yield* makeClaudeLoginIdentity({
+          key: `file\0${logins.storageDir}`,
+          readToken: readClaudeLoginToken(logins.storageDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+          ),
+          accountConfigPath: path.join(logins.storageDir, ".claude.json"),
+        });
+        expect(
+          (yield* confirm("2.1.330").pipe(
+            Effect.provideService(HttpClient.HttpClient, logins.client),
+          ))?.identity.email,
+        ).toBe("personal@example.com");
+        yield* fs.writeFileString(
+          path.join(logins.storageDir, ".credentials.json"),
+          JSON.stringify({
+            claudeAiOauth: { accessToken: "other-account-token", expiresAt: 4_102_444_800_000 },
+          }),
+        );
+
+        const personal = ProviderInstanceId.make("claude_personal");
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: { [personal]: logins.instance({ separate: true }) },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+        const snapshot = yield* (yield* registry.getInstance(personal))!.snapshot.refresh;
+
+        expect(snapshot.auth.email).toBe("personal@example.com");
+        expect(snapshot.usageLimits?.windows).toEqual([]);
+        expect(logins.requests.filter((request) => request.startsWith("/v1/messages"))).toEqual([]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "keeps a saved Claude login reading while the login's account cannot be read",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const logins = yield* makeSharedConfigLogins();
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const file = path.join(
+          stateDir,
+          "claude-login-usage",
+          `${yield* claudeCredentialFingerprint(logins.storageDir)}.json`,
+        );
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(
+          file,
+          JSON.stringify({
+            checkedAt: DateTime.formatIso(yield* DateTime.now),
+            credentialFingerprint: "real-account",
+            windows: [
+              {
+                id: "seven_day",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 48,
+                resetsAt: "2100-01-01T00:00:00.000Z",
+              },
+            ],
+          }),
+        );
+        const personal = ProviderInstanceId.make("claude_personal");
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: { [personal]: logins.instance({ separate: true }) },
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, logins.client),
+          Effect.provideService(ClaudeKeychain, yield* logins.keychain(false)),
+        );
+        const snapshot = yield* (yield* registry.getInstance(personal))!.snapshot.refresh;
+        expect(snapshot.auth.email).toBeUndefined();
+        expect(snapshot.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.provide(layerTest)),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (

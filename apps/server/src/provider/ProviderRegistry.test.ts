@@ -3548,7 +3548,8 @@ it.layer(
               configLoginCredits,
               {
                 reading: () => Effect.succeed(loginReading),
-                account: () => Effect.succeed(account),
+                account: () =>
+                  Effect.succeed(account === undefined ? undefined : { account, verified: true }),
               },
             );
           const fwdev = [
@@ -3668,6 +3669,7 @@ it.layer(
       "names a Claude login by its saved account only when it signs in with that login",
       () =>
         Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
           const saved = {
             email: "work@example.com",
             tokenSource: "claude.ai",
@@ -3678,33 +3680,70 @@ it.layer(
             credentialFingerprint: "saved-account",
             email: "personal@example.com",
           };
-          const reported = [];
-          for (const [overrides, environment] of [
-            [{}, {}],
-            [{}, { CLAUDE_CODE_OAUTH_TOKEN: "team-token" }],
-            [{ apiKeySource: "ANTHROPIC_API_KEY" }, {}],
-            [{ apiProvider: "bedrock" }, {}],
-            [{}, { ANTHROPIC_BASE_URL: "https://gateway.example.com" }],
-          ] as const) {
+          const check = Effect.fnUntraced(function* ({
+            overrides = {},
+            environment = {},
+            settingsEnv,
+          }: {
+            readonly overrides?: Partial<TestClaudeCapabilities>;
+            readonly environment?: NodeJS.ProcessEnv;
+            readonly settingsEnv?: Record<string, string>;
+          }) {
+            const homePath = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "t3-claude-saved-",
+            });
+            if (settingsEnv) {
+              yield* fileSystem.writeFileString(
+                `${homePath}/settings.json`,
+                JSON.stringify({ env: settingsEnv }),
+              );
+            }
             const status = yield* checkClaudeProviderStatus(
-              defaultClaudeSettings,
+              { ...defaultClaudeSettings, homePath },
               claudeCapabilities({ ...saved, ...overrides }),
               environment,
               undefined,
               undefined,
               undefined,
               undefined,
-              { account: () => Effect.succeed(account) },
+              { account: () => Effect.succeed({ account, verified: true }) },
             );
-            reported.push([status.auth.email, status.usageLimits?.credentialFingerprint]);
-          }
-          assert.deepStrictEqual(reported, [
-            ["personal@example.com", "saved-account"],
-            ["work@example.com", undefined],
-            ["work@example.com", undefined],
-            ["work@example.com", undefined],
-            ["work@example.com", undefined],
-          ]);
+            return [status.auth.email, status.usageLimits?.credentialFingerprint];
+          });
+          const savedLogin = ["personal@example.com", "saved-account"];
+          const otherLogin = ["work@example.com", undefined];
+          assert.deepStrictEqual(
+            [
+              yield* check({}),
+              yield* check({ overrides: { tokenSource: undefined } }),
+              yield* check({ environment: { CLAUDE_CODE_OAUTH_TOKEN: "team-token" } }),
+              yield* check({ settingsEnv: { CLAUDE_CODE_OAUTH_TOKEN: "team-token" } }),
+              yield* check({ settingsEnv: { ANTHROPIC_API_KEY: "sk-test" } }),
+              yield* check({ overrides: { apiKeySource: "ANTHROPIC_API_KEY" } }),
+              yield* check({ overrides: { apiProvider: "bedrock" } }),
+              yield* check({ environment: { ANTHROPIC_BASE_URL: "https://gateway.example.com" } }),
+              yield* check({
+                overrides: { tokenSource: "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" },
+              }),
+              yield* check({ overrides: { tokenSource: "CCR_OAUTH_TOKEN_FILE" } }),
+              yield* check({ overrides: { tokenSource: "apiKeyHelper" } }),
+              yield* check({ overrides: { tokenSource: "profile" } }),
+            ],
+            [
+              savedLogin,
+              savedLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+              otherLogin,
+            ],
+          );
         }).pipe(
           Effect.provide(
             layerMockSpawner((args) => {
@@ -3714,6 +3753,47 @@ it.layer(
             }),
           ),
         ),
+    );
+
+    it.effect("reads a separate login's saved reading even when its account is not verified", () =>
+      Effect.gen(function* () {
+        const reads: Array<string | undefined> = [];
+        yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          claudeCapabilities({
+            email: "work@example.com",
+            tokenSource: "claude.ai",
+            apiProvider: "firstParty",
+            subscriptionType: "max",
+          }),
+          { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/home/dev/.claude-personal" },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            account: () =>
+              Effect.succeed({
+                account: { credentialFingerprint: "machine-only" },
+                verified: false,
+              }),
+            reading: ({ credentialFingerprint }) =>
+              Effect.sync(() => {
+                reads.push(credentialFingerprint);
+                return undefined;
+              }),
+          },
+        );
+        assert.deepStrictEqual(reads, [undefined]);
+      }).pipe(
+        Effect.provide(
+          layerMockSpawner((args) => {
+            const joined = args.join(" ");
+            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+            throw new Error(`Unexpected args: ${joined}`);
+          }),
+        ),
+      ),
     );
 
     it.effect("keeps a CLI that says nothing about its account authenticated", () =>

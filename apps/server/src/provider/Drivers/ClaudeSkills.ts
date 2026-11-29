@@ -773,6 +773,9 @@ const SettingsEnv = Schema.Struct({
   // Unquoted JSON values must not fail the decode and drop ANTHROPIC_BASE_URL with them.
   CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: Schema.optional(Schema.Unknown),
   CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: Schema.optional(Schema.Unknown),
+  CLAUDE_CODE_OAUTH_TOKEN: Schema.optional(Schema.Unknown),
+  ANTHROPIC_API_KEY: Schema.optional(Schema.Unknown),
+  ANTHROPIC_AUTH_TOKEN: Schema.optional(Schema.Unknown),
 });
 const decodeSettingsEnv = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Struct({ env: Schema.optional(SettingsEnv) })),
