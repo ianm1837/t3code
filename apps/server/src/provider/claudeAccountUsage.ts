@@ -42,6 +42,7 @@ const LOGIN_QUERY = "cedar_ember=1&skip_spend=1";
 const SEED_SPACING_MS = 20 * 60 * 1000;
 const SUCCESSES_BEFORE_RELAXING = 3;
 const DEFAULT_RETRY_AFTER_MS = 5 * 60 * 1000;
+const LEGACY_READ_FLOOR_MS = 15 * 60 * 1000;
 const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 const REQUEST_LOG = "requests.ndjson";
 const REQUEST_LOG_ROTATED = "requests.ndjson.1";
@@ -83,7 +84,20 @@ type Stored = typeof Stored.Type;
 const EMPTY: Stored = { windows: [] };
 const LegacyStored = Schema.Struct({
   reading: Schema.optional(ServerProviderUsageLimits),
+  nextReadAt: Schema.optional(Schema.Number),
   blocked: Schema.optional(Schema.Struct({ until: Schema.Number })),
+});
+const SingleTokenStored = Schema.Struct({
+  token: Schema.optional(
+    Schema.Struct({
+      key: Schema.String,
+      spacingMs: Schema.Number,
+      successes: Schema.Number,
+      lastRequestAt: Schema.optional(Schema.Number),
+      lastReadAt: Schema.optional(Schema.Number),
+      blockedUntil: Schema.optional(Schema.Number),
+    }),
+  ),
 });
 const RememberedLogin = Schema.Struct({
   credentialFingerprint: Schema.String,
@@ -94,6 +108,7 @@ const decodeRememberedLogin = Schema.decodeEffect(Schema.fromJsonString(Remember
 const encodeRememberedLogin = Schema.encodeEffect(Schema.fromJsonString(RememberedLogin));
 const decodeStored = Schema.decodeEffect(Schema.fromJsonString(Stored));
 const decodeLegacyStored = Schema.decodeEffect(Schema.fromJsonString(LegacyStored));
+const decodeSingleTokenStored = Schema.decodeEffect(Schema.fromJsonString(SingleTokenStored));
 const encodeStored = Schema.encodeEffect(Schema.fromJsonString(Stored));
 const encodeLogLine = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeOauthUsage));
@@ -128,8 +143,41 @@ const fromLegacy = (legacy: typeof LegacyStored.Type): Stored => {
     windows: reading ? reading.windows.map((window) => ({ window, readAt })) : [],
     ...(reading?.resetCredits ? { resetCredits: reading.resetCredits } : {}),
     ...(reading?.zeroSpendCap ? { zeroSpendCap: true } : {}),
-    ...(reading ? { updatedAt: readAt } : {}),
+    ...(reading ? { updatedAt: readAt, endpointReadAt: readAt } : {}),
+    ...(reading || legacy.nextReadAt !== undefined
+      ? {
+          lastRequestAt: Math.max(
+            reading ? readAt : 0,
+            legacy.nextReadAt === undefined ? 0 : legacy.nextReadAt - LEGACY_READ_FLOOR_MS,
+          ),
+        }
+      : {}),
     ...(legacy.blocked ? { blockedUntil: legacy.blocked.until } : {}),
+  };
+};
+
+const withSingleToken = ({
+  stored,
+  single,
+  now,
+}: {
+  readonly stored: Stored;
+  readonly single: typeof SingleTokenStored.Type;
+  readonly now: number;
+}): Stored => {
+  const token = single.token;
+  if (!token || stored.tokens) return stored;
+  const { key, blockedUntil, ...policy } = token;
+  return {
+    ...stored,
+    tokens: { [key]: { ...policy, usedAt: now } },
+    ...(token.lastRequestAt !== undefined && stored.lastRequestAt === undefined
+      ? { lastRequestAt: token.lastRequestAt }
+      : {}),
+    ...(token.lastReadAt !== undefined && stored.endpointReadAt === undefined
+      ? { endpointReadAt: token.lastReadAt }
+      : {}),
+    ...(blockedUntil !== undefined && stored.blockedUntil === undefined ? { blockedUntil } : {}),
   };
 };
 
@@ -214,19 +262,22 @@ const latest = (...times: ReadonlyArray<number | undefined>) => {
 
 const afterRefusal = ({
   policy,
+  lastRequestAt,
+  blockedUntil,
   now,
 }: {
   readonly policy: TokenPolicy;
+  readonly lastRequestAt: number | undefined;
+  readonly blockedUntil: number;
   readonly now: number;
 }): TokenPolicy => {
-  const gap = policy.lastRequestAt === undefined ? 0 : now - policy.lastRequestAt;
+  const gap = lastRequestAt === undefined ? 0 : now - lastRequestAt;
+  const widened =
+    2 * Math.max(SEED_SPACING_MS, policy.spacingMs, gap <= MAX_RETRY_AFTER_MS ? gap : 0);
   return {
     ...policy,
     lastRequestAt: now,
-    spacingMs: Math.min(
-      MAX_RETRY_AFTER_MS,
-      Math.max(SEED_SPACING_MS, policy.spacingMs, gap <= MAX_RETRY_AFTER_MS ? gap : 0),
-    ),
+    spacingMs: Math.min(MAX_RETRY_AFTER_MS, Math.max(widened, blockedUntil - now)),
     successes: 0,
   };
 };
@@ -333,11 +384,18 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
         const contents = yield* fs
           .readFileString(fileFor(key))
           .pipe(Effect.orElseSucceed(() => ""));
+        const now = yield* Clock.currentTimeMillis;
         const decoded = yield* decodeStored(contents).pipe(
+          Effect.flatMap((current) =>
+            decodeSingleTokenStored(contents).pipe(
+              Effect.map((single) => withSingleToken({ stored: current, single, now })),
+              Effect.orElseSucceed(() => current),
+            ),
+          ),
           Effect.catch(() => decodeLegacyStored(contents).pipe(Effect.map(fromLegacy))),
           Effect.orElseSucceed(() => EMPTY),
         );
-        const stored = clampToNow({ stored: decoded, now: yield* Clock.currentTimeMillis });
+        const stored = clampToNow({ stored: decoded, now });
         const created = {
           state: yield* SynchronizedRef.make(stored),
           reads: yield* Semaphore.make(1),
@@ -527,11 +585,17 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
               ? "decodeError"
               : outcomeOf(status);
         const refused = outcome === "rateLimited" || outcome === "forbidden";
+        const refusedUntil = retryUntil({ retryAfter: headers["retry-after"], now: sentAt });
         const next =
           outcome === "ok"
             ? afterSuccess({ policy, now: sentAt })
             : refused
-              ? afterRefusal({ policy, now: sentAt })
+              ? afterRefusal({
+                  policy,
+                  lastRequestAt: current.lastRequestAt,
+                  blockedUntil: refusedUntil,
+                  now: sentAt,
+                })
               : { ...policy, lastRequestAt: sentAt };
         const requested = (stored: Stored): Stored => {
           const { blockedUntil: _blockedUntil, ...rest } = withPolicy({
@@ -544,7 +608,7 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
             ...rest,
             lastRequestAt: Math.max(stored.lastRequestAt ?? 0, sentAt),
             ...(refused
-              ? { blockedUntil: retryUntil({ retryAfter: headers["retry-after"], now: sentAt }) }
+              ? { blockedUntil: refusedUntil }
               : stored.blockedUntil !== undefined && stored.blockedUntil > sentAt
                 ? { blockedUntil: stored.blockedUntil }
                 : {}),

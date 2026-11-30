@@ -4,6 +4,7 @@ import { it as effectIt } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -324,7 +325,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
       yield* readLogin({ store: restarted, reason: "redemption" });
       expect(server.requests).toHaveLength(3);
 
-      yield* TestClock.adjust("44 minutes");
+      yield* TestClock.adjust("59 minutes");
       yield* readLogin({ store: restarted });
       expect(server.requests).toHaveLength(3);
       yield* TestClock.adjust("1 minute");
@@ -403,41 +404,31 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
   );
 
   it.effect(
-    "learns the spacing from the last request of any outcome, never from a gap over an hour",
+    "doubles the spacing on each refusal up to an hour, then relaxes after good reads",
     () =>
       Effect.gen(function* () {
         const server = usageServer([
           ok(),
           { status: 429, retryAfter: "1" },
-          ok(),
-          ok(),
-          "network",
           { status: 429, retryAfter: "1" },
           ok(),
         ]);
         const store = yield* openStore({ dir: yield* tempDir, client: server.client });
+        const look = (wait: Duration.Input) =>
+          TestClock.adjust(wait).pipe(
+            Effect.andThen(readLogin({ store })),
+            Effect.andThen(Effect.sync(() => server.requests.length)),
+          );
         yield* readLogin({ store });
-        yield* TestClock.adjust("3 hours");
-        yield* readLogin({ store });
-        yield* TestClock.adjust("1 second");
-        yield* readLogin({ store, reason: "redemption" });
-        yield* TestClock.adjust("20 minutes");
-        yield* readLogin({ store });
-        expect(server.requests).toHaveLength(4);
-
-        yield* TestClock.adjust("20 minutes");
-        yield* readLogin({ store });
-        yield* TestClock.adjust("25 minutes");
-        yield* readLogin({ store });
-        yield* TestClock.adjust("1 second");
-        yield* readLogin({ store, reason: "redemption" });
-        expect(server.requests).toHaveLength(7);
-        yield* TestClock.adjust("24 minutes");
-        yield* readLogin({ store });
-        expect(server.requests).toHaveLength(7);
-        yield* TestClock.adjust("1 minute");
-        yield* readLogin({ store });
-        expect(server.requests).toHaveLength(8);
+        expect(yield* look("20 minutes")).toBe(2);
+        expect(yield* look("39 minutes")).toBe(2);
+        expect(yield* look("1 minute")).toBe(3);
+        expect(yield* look("59 minutes")).toBe(3);
+        expect(yield* look("1 minute")).toBe(4);
+        expect(yield* look("60 minutes")).toBe(5);
+        expect(yield* look("60 minutes")).toBe(6);
+        expect(yield* look("39 minutes")).toBe(6);
+        expect(yield* look("1 minute")).toBe(7);
       }),
   );
 
@@ -466,7 +457,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
         "Bearer rotated-token",
       ]);
 
-      yield* TestClock.adjust("44 minutes");
+      yield* TestClock.adjust("59 minutes");
       yield* readLogin({ store: rotated, accessToken: "rotated-token" });
       yield* readLogin({ store: rotated });
       expect(server.requests).toHaveLength(3);
@@ -518,6 +509,78 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
       yield* readLogin({ store });
       expect(server.requests).toHaveLength(1);
     }),
+  );
+
+  it.effect(
+    "keeps the request timing of a store written before window times, and of a single-token store",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* tempDir;
+        const now = yield* Clock.currentTimeMillis;
+        const window = {
+          id: "seven_day",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 33,
+          resetsAt: "2099-01-07T00:00:00.000Z",
+        } as const;
+        yield* fs.writeFileString(
+          path.join(dir, `${work}.json`),
+          JSON.stringify({
+            reading: {
+              checkedAt: DateTime.formatIso(DateTime.makeUnsafe(now - 60_000)),
+              windows: [window],
+            },
+            nextReadAt: now + 14 * 60_000,
+          }),
+        );
+        yield* fs.writeFileString(
+          path.join(dir, `${personal}.json`),
+          JSON.stringify({
+            windows: [{ window, readAt: now - 60_000 }],
+            updatedAt: now - 60_000,
+            token: {
+              key: "f".repeat(64),
+              spacingMs: 20 * 60_000,
+              successes: 0,
+              lastRequestAt: now - 60_000,
+              lastReadAt: now - 60_000,
+              blockedUntil: now + 30 * 60_000,
+            },
+          }),
+        );
+        const server = usageServer([ok()]);
+        const store = yield* openStore({ dir, client: server.client });
+        yield* readLogin({ store });
+        yield* readLogin({
+          store,
+          key: personal,
+          accessToken: "personal-token",
+          reason: "redemption",
+        });
+        expect(server.requests).toHaveLength(0);
+        yield* TestClock.adjust("19 minutes");
+        yield* readLogin({ store });
+        expect(server.requests).toHaveLength(1);
+        yield* TestClock.adjust("10 minutes");
+        yield* readLogin({
+          store,
+          key: personal,
+          accessToken: "personal-token",
+          reason: "redemption",
+        });
+        expect(server.requests).toHaveLength(1);
+        yield* TestClock.adjust("1 minute");
+        yield* readLogin({
+          store,
+          key: personal,
+          accessToken: "personal-token",
+          reason: "redemption",
+        });
+        expect(server.requests).toHaveLength(2);
+      }),
   );
 
   it.effect("pulls times stamped in the future back to now when it loads them", () =>
@@ -667,7 +730,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
         sinceLastSuccessMs: 25 * 60_000,
         requestsLastHour: 2,
         minSpacingMsBefore: 20 * 60_000,
-        minSpacingMsAfter: 25 * 60_000,
+        minSpacingMsAfter: 50 * 60_000,
         renewed: false,
       });
       expect(lines[1]).toMatchObject({ skipped: "spacing", readingAgeMs: 10 * 60_000 });
