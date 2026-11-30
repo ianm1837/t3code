@@ -24,6 +24,7 @@ import {
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { collectLimitNotices } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -648,6 +649,41 @@ describe("pools", () => {
       ]),
     );
     expect([...failed.values()]).toEqual(["failed@example.com"]);
+  });
+
+  it("names a login whose read failed only while no environment shows its account", () => {
+    const checkedAt = "2026-09-03T11:00:00.000Z";
+    const message = "Claude is rate limiting usage reads. Try again later.";
+    const login = (usageLimits: NonNullable<ServerProvider["usageLimits"]>) =>
+      provider({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make("claude"),
+        auth: { status: "authenticated", email: "work@example.com" },
+        usageLimits,
+      });
+    const failed = login({
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "probeFailed", message },
+    });
+    const machine = (label: string, entry: ServerProvider) => ({
+      entry: { target: { label } },
+      serverConfig: { providers: [entry] },
+    });
+    const fwdev = [EnvironmentId.make("fwdev"), machine("fwdev", failed)] as const;
+    expect(
+      collectLimitNotices(
+        new Map([fwdev, [EnvironmentId.make("neostor"), machine("neostor", failed)]]),
+      ),
+    ).toEqual([`fwdev · claudeAgent: ${message}`, `neostor · claudeAgent: ${message}`]);
+    expect(
+      collectLimitNotices(
+        new Map([
+          fwdev,
+          [EnvironmentId.make("mac"), machine("mac", login({ checkedAt, windows: [window] }))],
+        ]),
+      ),
+    ).toEqual([]);
   });
 
   it("pools Codex windows by kind, whichever slot reported them", () => {

@@ -43,25 +43,32 @@ export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): stri
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
 const limitsRefreshes = new Map<
   EnvironmentId,
-  { readonly done: Promise<unknown>; readonly automatic: boolean }
+  { readonly done: Promise<unknown>; readonly automatic: boolean; readonly read: boolean }
 >();
 
-export async function refreshUsageLimits<A>(
-  environmentId: EnvironmentId,
-  refresh: () => Promise<A>,
+export async function refreshUsageLimits<A>({
+  environmentId,
+  refresh,
   automatic = false,
-): Promise<A | undefined> {
+  read = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly refresh: () => Promise<A>;
+  readonly automatic?: boolean;
+  readonly read?: boolean;
+}): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
-  if (pending !== undefined && (automatic || !pending.automatic)) {
+  if (pending !== undefined && (automatic || !pending.automatic) && (pending.read || !read)) {
     return automatic ? undefined : ((await pending.done) as A);
   }
   const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
   // oxlint-disable-next-line effecttsgo/global-date -- plain async function that throttles automatic refreshes against a wall-clock cooldown
-  if (automatic && Date.now() < refreshAfter) return;
+  if (automatic && !read && Date.now() < refreshAfter) return;
   // A manual refresh asks providers to read again, so it runs after an automatic one, not with it.
   const entry = {
     done: (pending?.done.catch(() => undefined) ?? Promise.resolve()).then(refresh),
     automatic,
+    read,
   };
   limitsRefreshes.set(environmentId, entry);
   try {

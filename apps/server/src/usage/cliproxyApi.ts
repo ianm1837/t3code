@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
   FetchHttpClient,
@@ -23,7 +24,7 @@ import {
 
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
-import { ClaudeOauthUsage, claudeOauthUsageToLimits } from "../provider/claudeUsageLimits.ts";
+import { ClaudeUsageCache, type ClaudeUsageAnswer } from "../provider/claudeAccountUsage.ts";
 import {
   clampPercent,
   makeUnavailableUsageLimits,
@@ -54,7 +55,13 @@ const AuthFiles = Schema.Struct({ files: Schema.Array(AuthFile) });
 const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
-const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
+const ApiResponse = Schema.Struct({
+  status_code: Schema.Number,
+  header: Schema.optional(
+    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+  ),
+  body: Schema.String,
+});
 const CodexWindow = Schema.Struct({
   used_percent: Schema.Number,
   reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -86,7 +93,6 @@ const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
-const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeOauthUsage));
 const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
 const GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GrokUsageResponse = Schema.Struct({
@@ -235,6 +241,7 @@ interface HubProvider {
     readonly account: AuthFile;
     readonly call: HubCall;
     readonly checkedAt: string;
+    readonly readClaudeUsage: Effect.Effect<HubReading["usageLimits"], UsageLimitSourceError>;
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
 }
 
@@ -339,14 +346,11 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         // The OAuth usage endpoint can return 429 without a Claude Code user agent.
         "User-Agent": "claude-code/2.1.273",
       }),
-      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
-        const usage = yield* decodeClaudeUsage(
-          yield* call("https://api.anthropic.com/api/oauth/usage"),
-        );
+      read: Effect.fnUntraced(function* ({ account, readClaudeUsage }) {
         return {
           ...listedIdentity(account),
           plan: "Claude Subscription",
-          usageLimits: claudeOauthUsageToLimits({ usage, checkedAt }).limits,
+          usageLimits: yield* readClaudeUsage,
         };
       }),
     },
@@ -375,6 +379,7 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
 export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
+  const claudeUsage = yield* ClaudeUsageCache;
 
   const management = Effect.fn("CliproxyApi.management")(function* (
     hub: CliproxyHub,
@@ -426,7 +431,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     );
   });
 
-  const apiCall = Effect.fn("CliproxyApi.apiCall")(function* (
+  const rawApiCall = Effect.fn("CliproxyApi.rawApiCall")(function* (
     hub: CliproxyHub,
     account: AuthFile,
     header: Record<string, string>,
@@ -440,7 +445,17 @@ export const makeCliproxyApi = Effect.gen(function* () {
       header,
       ...(data === undefined ? {} : { data: yield* encodeJson(data) }),
     });
-    const response = yield* decodeApiResponse(raw);
+    return yield* decodeApiResponse(raw);
+  });
+
+  const apiCall = Effect.fn("CliproxyApi.apiCall")(function* (
+    hub: CliproxyHub,
+    account: AuthFile,
+    header: Record<string, string>,
+    url: string,
+    data?: unknown,
+  ) {
+    const response = yield* rawApiCall(hub, account, header, url, data);
     if (response.status_code < 200 || response.status_code >= 300) {
       return yield* new UsageLimitSourceError({
         detail: `The provider refused the hub request (HTTP ${response.status_code}).`,
@@ -456,7 +471,38 @@ export const makeCliproxyApi = Effect.gen(function* () {
   ) {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const call: HubCall = (url, data) => apiCall(hub, account, provider.header(account), url, data);
-    const reading = yield* provider.read({ account, call, checkedAt }).pipe(
+    const readClaudeUsage = Effect.gen(function* () {
+      const { answer, limits } = yield* claudeUsage.readHub({
+        key: yield* digest
+          .digest(Digest.sha256, new TextEncoder().encode(`cliproxy\0${hub.url}\0${account.id}`))
+          .pipe(Effect.map(Hex.encode), Effect.orDie),
+        instanceId: "cliproxy",
+        send: (url) =>
+          rawApiCall(hub, account, provider.header(account), url).pipe(
+            Effect.map((response): ClaudeUsageAnswer => ({
+              status: response.status_code,
+              headers: Object.fromEntries(
+                Object.entries(response.header ?? {}).map(([name, value]) => [
+                  name.toLowerCase(),
+                  typeof value === "string" ? value : value[0],
+                ]),
+              ),
+              body: response.body,
+            })),
+          ),
+      });
+      if (!limits.unavailable || limits.unavailable.message || answer === undefined) return limits;
+      const failure = Result.isFailure(answer) ? answer.failure : undefined;
+      const status = Result.isSuccess(answer) ? answer.success.status : undefined;
+      return yield* new UsageLimitSourceError({
+        detail: isUsageLimitSourceError(failure)
+          ? failure.detail
+          : status !== undefined && (status < 200 || status >= 300)
+            ? `The provider refused the hub request (HTTP ${status}).`
+            : "The hub could not read this account's usage.",
+      });
+    });
+    const reading = yield* provider.read({ account, call, checkedAt, readClaudeUsage }).pipe(
       Effect.catch((error) =>
         Effect.succeed({
           ...listedIdentity(account),

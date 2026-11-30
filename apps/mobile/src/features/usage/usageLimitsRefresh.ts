@@ -1,7 +1,9 @@
+import { useAtomMount } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import { Atom, type AtomRegistry } from "effect/reactivity";
+import { useId, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 
@@ -16,21 +18,30 @@ const limitsRefreshFailedAtom = Atom.family((environmentId: EnvironmentId) =>
 export async function refreshEnvironmentLimits(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
-  options: { readonly automatic?: boolean } = {},
+  options: { readonly automatic?: boolean; readonly read?: boolean } = {},
 ): Promise<void> {
   // One refresh runs per environment at a time, so results land in the order
   // they were started and the newest outcome always wins.
-  const result = await refreshUsageLimits(
+  const read = options.read === true;
+  const result = await refreshUsageLimits({
     environmentId,
-    () =>
+    refresh: () =>
       runAtomCommand(
         registry,
         serverEnvironment.refreshProviders,
-        { environmentId, input: { limitsOnly: true, fresh: options.automatic !== true } },
+        {
+          environmentId,
+          input: {
+            limitsOnly: true,
+            fresh: options.automatic !== true,
+            ...(read ? { readUsage: true } : {}),
+          },
+        },
         { reportFailure: false },
       ),
-    options.automatic,
-  );
+    automatic: options.automatic === true,
+    read,
+  });
   if (result === undefined) return;
   registry.set(limitsRefreshFailedAtom(environmentId), result._tag === "Failure");
 }
@@ -41,6 +52,18 @@ const limitsAutoRefreshAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     void refreshEnvironmentLimits(get.registry, environmentId, { automatic: true });
   }).pipe(Atom.withLabel(`mobile:limits-auto-refresh:${environmentId}`)),
+);
+
+export const limitsReadOnOpenAtom = Atom.family((activation: string) =>
+  Atom.make((get) => {
+    const [, , environmentIds] = JSON.parse(activation) as [number, string, string[]];
+    for (const environmentId of environmentIds) {
+      void refreshEnvironmentLimits(get.registry, EnvironmentId.make(environmentId), {
+        automatic: true,
+        read: true,
+      });
+    }
+  }).pipe(Atom.withLabel(`mobile:limits-read-on-open:${activation}`)),
 );
 
 function splitEnvironmentIds(key: string): EnvironmentId[] {
@@ -63,3 +86,27 @@ export const limitsRefreshFailuresAtom = Atom.family((environmentIds: string) =>
     ),
   ),
 );
+
+const IDLE_ATOM = Atom.make(undefined);
+
+export function useLimitsRefreshOnOpen({
+  active,
+  connectedIds,
+}: {
+  readonly active: boolean;
+  readonly connectedIds: readonly EnvironmentId[];
+}) {
+  const connectedKey = environmentIdsKey(connectedIds);
+  const hookId = useId();
+  const [activation, setActivation] = useState({ active: false, count: 0, key: "" });
+  if (activation.active !== active || (active && activation.key === "" && connectedKey !== "")) {
+    const count = activation.count + (active && !activation.active ? 1 : 0);
+    setActivation({
+      active,
+      count,
+      key: active && connectedKey !== "" ? JSON.stringify([count, hookId, connectedIds]) : "",
+    });
+  }
+  useAtomMount(activation.key !== "" ? limitsReadOnOpenAtom(activation.key) : IDLE_ATOM);
+  useAtomMount(active && connectedKey !== "" ? limitsAutoRefreshSetAtom(connectedKey) : IDLE_ATOM);
+}

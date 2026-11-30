@@ -141,7 +141,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const host = yield* ProviderHost.ProviderHost;
   const refreshSemaphore = yield* Semaphore.make(1);
   const usageRefreshSemaphore = yield* Semaphore.make(1);
-  const usageRefreshQueued = yield* Ref.make<symbol | null>(null);
+  const usageRefreshQueued = yield* Ref.make<{
+    readonly claim: symbol;
+    readonly requested: boolean;
+  } | null>(null);
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ServerProvider>(),
     PubSub.shutdown,
@@ -593,17 +596,30 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (!canRefreshUsage(snapshot)) return;
     // An in-flight refresh may have read cached usage, so one refresh waits behind it.
     const claim = Symbol();
-    const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
+    const requested = yield* UsageRefreshRequested;
+    const release = Ref.modify(usageRefreshQueued, (queued) =>
+      queued?.claim === claim ? [queued.requested, null] : [requested, queued],
+    );
     const checkUsageLimits = input.checkUsageLimits;
     yield* Effect.uninterruptibleMask((restore) =>
-      Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
+      Ref.modify(usageRefreshQueued, (queued) =>
+        queued === null
+          ? [false, { claim, requested }]
+          : [true, { ...queued, requested: queued.requested || requested }],
+      ).pipe(
         Effect.flatMap((held) =>
           held
             ? Effect.void
             : restore(
                 checkUsageLimits
                   ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(Effect.andThen(applyUsageLimitsProbe(checkUsageLimits))),
+                      release.pipe(
+                        Effect.flatMap((requestedNow) =>
+                          applyUsageLimitsProbe(checkUsageLimits).pipe(
+                            Effect.provideService(UsageRefreshRequested, requestedNow),
+                          ),
+                        ),
+                      ),
                     )
                   : refreshSemaphore.withPermits(1)(
                       release.pipe(
