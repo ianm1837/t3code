@@ -45,6 +45,7 @@ import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import {
   ClaudeKeychain,
   claudeAccountFingerprint,
+  sha256Hex,
   claudeKeychainItem,
   makeClaudeLoginIdentity,
   readClaudeLoginToken,
@@ -1132,7 +1133,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
 
   it.live.skipIf(windowsHost)(
-    "renews an expired Claude sign-in through the CLI only before a read the cache decides to make",
+    "renews a new login's expired sign-in once, and a known one only before a read the cache decides to make",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1178,7 +1179,8 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const probesBefore = probes;
 
         const unconfirmed = yield* requestUsage(instance);
-        expect(probes).toBe(probesBefore);
+        yield* requestUsage(instance);
+        expect(probes).toBe(probesBefore + 1);
         expect(logins.usageRequests()).toEqual([]);
         expect(unconfirmed.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
 
@@ -1207,6 +1209,156 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         );
         expect(probes).toBe(probesConfirmed + 1);
         expect(logins.usageRequests()).toHaveLength(1);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  const restartedLogin = Effect.fnUntraced(function* ({
+    remembered,
+    fresh,
+  }: {
+    readonly remembered: { readonly accountUuid: string; readonly organizationUuid: string };
+    readonly fresh: boolean;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const logins = yield* makeSharedConfigLogins();
+    const credentials = path.join(logins.storageDir, ".credentials.json");
+    const writeToken = (expiresAt: number) =>
+      fs.writeFileString(
+        credentials,
+        JSON.stringify({ claudeAiOauth: { accessToken: "personal-token", expiresAt } }),
+      );
+    yield* writeToken(1_000);
+    const cacheDir = path.join((yield* ServerConfig.ServerConfig).stateDir, "claude-usage");
+    const rememberedFingerprint = yield* claudeAccountFingerprint(remembered);
+    const loginFile = path.join(
+      cacheDir,
+      "logins",
+      `${yield* sha256Hex(`file\0${logins.storageDir}`)}.json`,
+    );
+    yield* fs.makeDirectory(path.dirname(loginFile), { recursive: true });
+    yield* fs.writeFileString(
+      loginFile,
+      JSON.stringify({
+        credentialFingerprint: rememberedFingerprint,
+        email: "remembered@example.com",
+      }),
+    );
+    if (fresh) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* fs.writeFileString(
+        path.join(cacheDir, `${rememberedFingerprint}.json`),
+        JSON.stringify({
+          windows: [
+            {
+              window: { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 33 },
+              readAt: now,
+            },
+          ],
+          updatedAt: now,
+          endpointReadAt: now,
+          lastRequestAt: now,
+        }),
+      );
+    }
+    let probes = 0;
+    let renewal: { readonly started: () => void; readonly done: Promise<void> } | undefined;
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+      () =>
+        ({
+          initializationResult: async () => {
+            probes += 1;
+            if (renewal) {
+              renewal.started();
+              await renewal.done;
+            }
+            return {
+              commands: [],
+              account: {
+                email: "personal@example.com",
+                subscriptionType: "max",
+                tokenSource: "claude.ai",
+              },
+            };
+          },
+        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const personal = ProviderInstanceId.make("claude_personal");
+    const { registry } = yield* makeProviderInstanceRegistry({
+      drivers: [ClaudeDriver],
+      configMap: { [personal]: logins.instance({ separate: true }) },
+    }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+    const instance = (yield* registry.getInstance(personal))!;
+    yield* instance.snapshot.refresh;
+    const probesBefore = probes;
+    const renewDuring = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+      const started = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      renewal = { started: () => started.resolve(), done: done.promise };
+      const running = yield* effect.pipe(Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      yield* writeToken(4_102_444_800_000);
+      done.resolve();
+      return yield* Fiber.join(running);
+    });
+    return {
+      logins,
+      instance,
+      renewDuring,
+      probes: () => probes - probesBefore,
+      remembered: fs.readFileString(loginFile),
+      storedFor: (fingerprint: string) => fs.exists(path.join(cacheDir, `${fingerprint}.json`)),
+    };
+  });
+
+  it.live.skipIf(windowsHost)(
+    "after a restart, shows an expired login's remembered account without the CLI while its reading is current",
+    () =>
+      Effect.gen(function* () {
+        const personal = { accountUuid: "personal-account", organizationUuid: "personal-org" };
+        const skipped = yield* restartedLogin({ remembered: personal, fresh: true });
+        const shown = yield* requestUsage(skipped.instance);
+        expect(skipped.probes()).toBe(0);
+        expect(skipped.logins.usageRequests()).toEqual([]);
+        expect(shown.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([33]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "after a restart, renews an expired login through the CLI when the cache decides to read its remembered account",
+    () =>
+      Effect.gen(function* () {
+        const personal = { accountUuid: "personal-account", organizationUuid: "personal-org" };
+        const read = yield* restartedLogin({ remembered: personal, fresh: false });
+        const renewed = yield* read.renewDuring(requestUsage(read.instance));
+        expect(read.probes()).toBe(1);
+        expect(read.logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
+        expect(renewed.auth.email).toBe("personal@example.com");
+        expect(renewed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "records under the account a renewed sign-in confirms when it is not the remembered one",
+    () =>
+      Effect.gen(function* () {
+        const work = { accountUuid: "work-account", organizationUuid: "work-org" };
+        const login = yield* restartedLogin({ remembered: work, fresh: false });
+        const snapshot = yield* login.renewDuring(requestUsage(login.instance));
+        const personalFingerprint = yield* claudeAccountFingerprint({
+          accountUuid: "personal-account",
+          organizationUuid: "personal-org",
+        });
+        expect(login.probes()).toBe(1);
+        expect(login.logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
+        expect([snapshot.auth.email, snapshot.usageLimits?.credentialFingerprint]).toEqual([
+          "personal@example.com",
+          personalFingerprint,
+        ]);
+        expect(snapshot.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
+        expect(JSON.parse(yield* login.remembered).credentialFingerprint).toBe(personalFingerprint);
+        expect(yield* login.storedFor(yield* claudeAccountFingerprint(work))).toBe(false);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
