@@ -212,13 +212,15 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
     }),
   );
 
-  it.effect("never reads an account turns keep current, except after a redemption", () =>
-    Effect.gen(function* () {
-      const server = usageServer([ok()]);
-      const store = yield* openStore({ dir: yield* tempDir, client: server.client });
+  it.effect(
+    "reads once per spacing while turns keep the live windows current, and reports the oldest part",
+    () =>
+      Effect.gen(function* () {
+        const server = usageServer([ok()]);
+        const store = yield* openStore({ dir: yield* tempDir, client: server.client });
 
-      yield* readLogin({ store });
-      for (const _ of [1, 2, 3]) {
+        const endpointReadAt = yield* nowIso;
+        yield* readLogin({ store });
         yield* TestClock.adjust("15 minutes");
         yield* store.record({
           key: work,
@@ -228,13 +230,17 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
           },
         });
         yield* readLogin({ store });
-      }
-      expect(server.requests).toHaveLength(1);
-      expect(percents(yield* limits({ store }))[1]).toEqual(["seven_day", 45]);
+        expect(server.requests).toHaveLength(1);
+        const reading = yield* limits({ store });
+        expect(percents(reading)[1]).toEqual(["seven_day", 45]);
+        expect(reading.checkedAt).toBe(endpointReadAt);
 
-      yield* readLogin({ store, reason: "redemption" });
-      expect(server.requests).toHaveLength(2);
-    }),
+        yield* TestClock.adjust("5 minutes");
+        yield* readLogin({ store });
+        expect(server.requests).toHaveLength(2);
+        yield* readLogin({ store, reason: "redemption" });
+        expect(server.requests).toHaveLength(3);
+      }),
   );
 
   it.effect("keeps turn windows newer than an endpoint read that was already in flight", () =>
@@ -376,7 +382,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
     }),
   );
 
-  it.effect("keeps the last reading when a read fails and tries again on the next look", () =>
+  it.effect("keeps the last reading when a read fails and spaces the next try like any other", () =>
     Effect.gen(function* () {
       const server = usageServer([ok(), "network", { status: 503 }, ok(usageBody({ weekly: 60 }))]);
       const store = yield* openStore({ dir: yield* tempDir, client: server.client });
@@ -385,10 +391,168 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
       yield* TestClock.adjust("20 minutes");
       yield* readLogin({ store });
       yield* readLogin({ store });
+      expect(server.requests).toHaveLength(2);
       expect(yield* limits({ store })).toEqual(good);
+      yield* TestClock.adjust("20 minutes");
+      yield* readLogin({ store });
+      yield* TestClock.adjust("20 minutes");
       yield* readLogin({ store });
       expect(server.requests).toHaveLength(4);
       expect(percents(yield* limits({ store }))[1]).toEqual(["seven_day", 60]);
+    }),
+  );
+
+  it.effect(
+    "learns the spacing from the last request of any outcome, never from a gap over an hour",
+    () =>
+      Effect.gen(function* () {
+        const server = usageServer([
+          ok(),
+          { status: 429, retryAfter: "1" },
+          ok(),
+          ok(),
+          "network",
+          { status: 429, retryAfter: "1" },
+          ok(),
+        ]);
+        const store = yield* openStore({ dir: yield* tempDir, client: server.client });
+        yield* readLogin({ store });
+        yield* TestClock.adjust("3 hours");
+        yield* readLogin({ store });
+        yield* TestClock.adjust("1 second");
+        yield* readLogin({ store, reason: "redemption" });
+        yield* TestClock.adjust("20 minutes");
+        yield* readLogin({ store });
+        expect(server.requests).toHaveLength(4);
+
+        yield* TestClock.adjust("20 minutes");
+        yield* readLogin({ store });
+        yield* TestClock.adjust("25 minutes");
+        yield* readLogin({ store });
+        yield* TestClock.adjust("1 second");
+        yield* readLogin({ store, reason: "redemption" });
+        expect(server.requests).toHaveLength(7);
+        yield* TestClock.adjust("24 minutes");
+        yield* readLogin({ store });
+        expect(server.requests).toHaveLength(7);
+        yield* TestClock.adjust("1 minute");
+        yield* readLogin({ store });
+        expect(server.requests).toHaveLength(8);
+      }),
+  );
+
+  it.effect("keeps a block and the learned spacing for the account when the token changes", () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDir;
+      const server = usageServer([ok(), { status: 429, retryAfter: "600" }, ok(), ok()]);
+      const store = yield* openStore({ dir, client: server.client });
+      yield* readLogin({ store });
+      yield* TestClock.adjust("45 minutes");
+      yield* readLogin({ store });
+      expect(server.requests).toHaveLength(2);
+
+      const rotated = yield* openStore({ dir, client: server.client });
+      yield* TestClock.adjust("9 minutes");
+      yield* readLogin({ store: rotated, accessToken: "rotated-token", reason: "redemption" });
+      expect(server.requests).toHaveLength(2);
+      expect(
+        (yield* rotated.loginLimits({ key: work, token: token("rotated-token") })).windows,
+      ).not.toEqual([]);
+      yield* TestClock.adjust("1 minute");
+      yield* readLogin({ store: rotated, accessToken: "rotated-token", reason: "redemption" });
+      expect(server.requests.map((request) => request.authorization)).toEqual([
+        "Bearer work-token",
+        "Bearer work-token",
+        "Bearer rotated-token",
+      ]);
+
+      yield* TestClock.adjust("44 minutes");
+      yield* readLogin({ store: rotated, accessToken: "rotated-token" });
+      yield* readLogin({ store: rotated });
+      expect(server.requests).toHaveLength(3);
+      yield* TestClock.adjust("1 minute");
+      yield* readLogin({ store: rotated });
+      expect(server.requests).toHaveLength(4);
+    }),
+  );
+
+  it.effect("reads a store written before the cache kept window times, with its block", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      const now = yield* Clock.currentTimeMillis;
+      const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(now - 10 * 60_000));
+      yield* fs.writeFileString(
+        path.join(dir, `${work}.json`),
+        JSON.stringify({
+          reading: {
+            checkedAt,
+            windows: [
+              {
+                id: "seven_day",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 33,
+                resetsAt: "2099-01-07T00:00:00.000Z",
+              },
+            ],
+            resetCredits: { availableCount: 1, nextCreditId: "grant_old" },
+          },
+          nextReadAt: now + 5 * 60_000,
+          blocked: { key: "0".repeat(64), until: now + 46 * 60_000 },
+        }),
+      );
+      const server = usageServer([ok()]);
+      const store = yield* openStore({ dir, client: server.client });
+      const reading = yield* limits({ store });
+      expect([percents(reading), reading.checkedAt, reading.resetCredits?.nextCreditId]).toEqual([
+        [["seven_day", 33]],
+        checkedAt,
+        "grant_old",
+      ]);
+      yield* TestClock.adjust("45 minutes");
+      yield* readLogin({ store, reason: "redemption" });
+      expect(server.requests).toHaveLength(0);
+      yield* TestClock.adjust("1 minute");
+      yield* readLogin({ store });
+      expect(server.requests).toHaveLength(1);
+    }),
+  );
+
+  it.effect("pulls times stamped in the future back to now when it loads them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      const now = yield* Clock.currentTimeMillis;
+      const future = now + 10 * 60 * 60_000;
+      yield* fs.writeFileString(
+        path.join(dir, `${work}.json`),
+        JSON.stringify({
+          windows: [
+            {
+              window: { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 33 },
+              readAt: future,
+            },
+          ],
+          updatedAt: future,
+          endpointReadAt: future,
+          lastRequestAt: future,
+          blockedUntil: future,
+        }),
+      );
+      const server = usageServer([ok()]);
+      const store = yield* openStore({ dir, client: server.client });
+      expect((yield* limits({ store })).checkedAt).toBe(
+        DateTime.formatIso(DateTime.makeUnsafe(now)),
+      );
+      yield* TestClock.adjust("59 minutes");
+      yield* readLogin({ store, reason: "redemption" });
+      expect(server.requests).toHaveLength(0);
+      yield* TestClock.adjust("1 minute");
+      yield* readLogin({ store });
+      expect(server.requests).toHaveLength(1);
     }),
   );
 
