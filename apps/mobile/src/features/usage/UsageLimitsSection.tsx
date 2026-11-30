@@ -1,7 +1,7 @@
 import { usageLimitsShowUsedAtom } from "../../state/preferences";
 import { environmentIdsKey, resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import * as Dialog from "../../components/ui/Dialog";
-import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   AuthProvidersManageScope,
@@ -23,7 +23,6 @@ import {
 import { formatDuration, limitsNotice, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ReactNode, use, useContext, useRef, useState } from "react";
-import { Atom } from "effect/reactivity";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
@@ -38,9 +37,9 @@ import { useNowMinuteMs } from "../../lib/clock";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
-  limitsAutoRefreshSetAtom,
   limitsRefreshFailuresAtom,
   refreshEnvironmentLimits,
+  useLimitsRefreshOnOpen,
 } from "./usageLimitsRefresh";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
@@ -335,8 +334,6 @@ export function ResetCredits(props: {
   );
 }
 
-const IDLE_ATOM = Atom.make(undefined);
-
 export function useRefreshLimits(
   selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
   active = false,
@@ -358,10 +355,7 @@ export function useRefreshLimits(
   const connectedIds = selected
     .filter(([, presentation]) => presentation.connection.phase === "connected")
     .map(([environmentId]) => environmentId);
-  const connectedKey = environmentIdsKey(connectedIds);
-  useAtomMount(
-    active && tabActive && connectedKey !== "" ? limitsAutoRefreshSetAtom(connectedKey) : IDLE_ATOM,
-  );
+  useLimitsRefreshOnOpen({ active: active && tabActive, connectedIds });
   const failedIds = new Set(
     useAtomValue(limitsRefreshFailuresAtom(environmentIdsKey(selected.map(([id]) => id)))),
   );
@@ -371,7 +365,9 @@ export function useRefreshLimits(
 
   const refresh = () =>
     Promise.all(
-      connectedIds.map((environmentId) => refreshEnvironmentLimits(registry, environmentId)),
+      connectedIds.map((environmentId) =>
+        refreshEnvironmentLimits(registry, environmentId, { read: true }),
+      ),
     );
   // Android RefreshControl needs a true-to-false cycle to stop, even with nothing to probe.
   const refreshManually = async () => {

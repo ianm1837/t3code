@@ -31,7 +31,6 @@ const WINDOWS: Readonly<
 /** Reuse probed display names for streamed bucket types so mid-turn updates target the same row. */
 const OVERAGE_INCLUDED_EVENT_TYPE = "seven_day_overage_included";
 
-// The SDK does not yet type the spend budget returned by `get_usage`.
 const SpendMoney = Schema.Struct({
   amount_minor: Schema.Natural,
   currency: Schema.NonEmptyString,
@@ -86,6 +85,9 @@ export const readClaudeOverageIncludedModel = Effect.fn("readClaudeOverageInclud
     return typeof first === "string" && first.trim() ? first.trim() : undefined;
   },
 );
+
+export const claudeScopedLimitName = (windows: ReadonlyArray<ServerProviderUsageWindow>) =>
+  windows.find((window) => window.id === claudeScopedWindowId(window.label))?.label;
 
 function scopedWindow(
   displayName: string,
@@ -251,7 +253,6 @@ export function claudeRateLimitEventToUpdate(
   return windows.length > 0 ? { windows } : undefined;
 }
 
-/** get_usage percentages are already 0-100. */
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly checkedAt: string;
