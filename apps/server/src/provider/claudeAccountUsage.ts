@@ -1,6 +1,6 @@
 import {
   ServerProviderResetCredits,
-  type ServerProviderUsageLimits,
+  ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -46,6 +46,7 @@ const REQUEST_LOG = "requests.ndjson";
 const REQUEST_LOG_ROTATED = "requests.ndjson.1";
 const REQUEST_LOG_MAX_BYTES = 5 * 1024 * 1024;
 const HOUR_MS = 60 * 60 * 1000;
+const TOKEN_POLICY_TTL_MS = 7 * 24 * HOUR_MS;
 
 export const CLAUDE_USAGE_RATE_LIMITED_MESSAGE =
   "Claude is rate limiting usage reads. Try again later.";
@@ -55,12 +56,11 @@ export const CLAUDE_SIGN_IN_EXPIRED_MESSAGE =
 export type ClaudeUsageReadReason = "limitsView" | "redemption" | "hubRefresh";
 
 const TokenPolicy = Schema.Struct({
-  key: Schema.String,
   spacingMs: Schema.Number,
   successes: Schema.Number,
+  usedAt: Schema.Number,
   lastRequestAt: Schema.optional(Schema.Number),
   lastReadAt: Schema.optional(Schema.Number),
-  blockedUntil: Schema.optional(Schema.Number),
 });
 type TokenPolicy = typeof TokenPolicy.Type;
 
@@ -73,11 +73,19 @@ const Stored = Schema.Struct({
   zeroSpendCap: Schema.optional(Schema.Boolean),
   updatedAt: Schema.optional(Schema.Number),
   updatedBy: Schema.optional(Schema.Literals(["turn", "read"])),
-  token: Schema.optional(TokenPolicy),
+  endpointReadAt: Schema.optional(Schema.Number),
+  lastRequestAt: Schema.optional(Schema.Number),
+  blockedUntil: Schema.optional(Schema.Number),
+  tokens: Schema.optional(Schema.Record(Schema.String, TokenPolicy)),
 });
 type Stored = typeof Stored.Type;
 const EMPTY: Stored = { windows: [] };
+const LegacyStored = Schema.Struct({
+  reading: Schema.optional(ServerProviderUsageLimits),
+  blocked: Schema.optional(Schema.Struct({ until: Schema.Number })),
+});
 const decodeStored = Schema.decodeEffect(Schema.fromJsonString(Stored));
+const decodeLegacyStored = Schema.decodeEffect(Schema.fromJsonString(LegacyStored));
 const encodeStored = Schema.encodeEffect(Schema.fromJsonString(Stored));
 const encodeLogLine = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeOauthUsage));
@@ -105,38 +113,128 @@ interface ReadSource {
   readonly renewed: boolean;
 }
 
-const policyFor = ({ stored, tokenKey }: { readonly stored: Stored; readonly tokenKey: string }) =>
-  stored.token?.key === tokenKey
-    ? stored.token
-    : { key: tokenKey, spacingMs: SEED_SPACING_MS, successes: 0 };
+const fromLegacy = (legacy: typeof LegacyStored.Type): Stored => {
+  const readAt = legacy.reading ? Date.parse(legacy.reading.checkedAt) : Number.NaN;
+  const reading = legacy.reading && Number.isFinite(readAt) ? legacy.reading : undefined;
+  return {
+    windows: reading ? reading.windows.map((window) => ({ window, readAt })) : [],
+    ...(reading?.resetCredits ? { resetCredits: reading.resetCredits } : {}),
+    ...(reading?.zeroSpendCap ? { zeroSpendCap: true } : {}),
+    ...(reading ? { updatedAt: readAt } : {}),
+    ...(legacy.blocked ? { blockedUntil: legacy.blocked.until } : {}),
+  };
+};
 
-const isBlocked = ({ policy, now }: { readonly policy: TokenPolicy; readonly now: number }) =>
-  policy.blockedUntil !== undefined && now < policy.blockedUntil;
+const atMost = (value: number | undefined, limit: number) =>
+  value === undefined ? undefined : Math.min(value, limit);
+
+const clampToNow = ({ stored, now }: { readonly stored: Stored; readonly now: number }): Stored => {
+  const { updatedAt, endpointReadAt, lastRequestAt, blockedUntil, tokens, ...rest } = stored;
+  const times = {
+    updatedAt: atMost(updatedAt, now),
+    endpointReadAt: atMost(endpointReadAt, now),
+    lastRequestAt: atMost(lastRequestAt, now),
+    blockedUntil: atMost(blockedUntil, now + MAX_RETRY_AFTER_MS),
+  };
+  return {
+    ...rest,
+    windows: stored.windows.map((entry) => ({ ...entry, readAt: Math.min(entry.readAt, now) })),
+    ...Object.fromEntries(Object.entries(times).filter(([, value]) => value !== undefined)),
+    ...(tokens
+      ? {
+          tokens: Object.fromEntries(
+            Object.entries(tokens).map(([tokenKey, policy]) => {
+              const { lastRequestAt: request, lastReadAt: read, ...kept } = policy;
+              return [
+                tokenKey,
+                {
+                  ...kept,
+                  usedAt: Math.min(policy.usedAt, now),
+                  ...(request === undefined ? {} : { lastRequestAt: Math.min(request, now) }),
+                  ...(read === undefined ? {} : { lastReadAt: Math.min(read, now) }),
+                },
+              ];
+            }),
+          ),
+        }
+      : {}),
+  };
+};
+
+const policyFor = ({
+  stored,
+  tokenKey,
+  now,
+}: {
+  readonly stored: Stored;
+  readonly tokenKey: string;
+  readonly now: number;
+}): TokenPolicy => {
+  const known = stored.tokens?.[tokenKey];
+  if (known) return known;
+  const newest = Object.values(stored.tokens ?? {}).toSorted((a, b) => b.usedAt - a.usedAt)[0];
+  return { spacingMs: newest?.spacingMs ?? SEED_SPACING_MS, successes: 0, usedAt: now };
+};
+
+const withPolicy = ({
+  stored,
+  tokenKey,
+  policy,
+  now,
+}: {
+  readonly stored: Stored;
+  readonly tokenKey: string;
+  readonly policy: TokenPolicy;
+  readonly now: number;
+}): Stored => ({
+  ...stored,
+  tokens: Object.fromEntries([
+    ...Object.entries(stored.tokens ?? {}).filter(
+      ([key, kept]) => key !== tokenKey && now - kept.usedAt < TOKEN_POLICY_TTL_MS,
+    ),
+    [tokenKey, { ...policy, usedAt: now }],
+  ]),
+});
+
+const isBlocked = ({ stored, now }: { readonly stored: Stored; readonly now: number }) =>
+  stored.blockedUntil !== undefined && now < stored.blockedUntil;
+
+const latest = (...times: ReadonlyArray<number | undefined>) => {
+  const known = times.filter((time): time is number => time !== undefined);
+  return known.length > 0 ? Math.max(...known) : undefined;
+};
 
 const afterRefusal = ({
   policy,
-  retryAfter,
   now,
 }: {
   readonly policy: TokenPolicy;
+  readonly now: number;
+}): TokenPolicy => {
+  const gap = policy.lastRequestAt === undefined ? 0 : now - policy.lastRequestAt;
+  return {
+    ...policy,
+    lastRequestAt: now,
+    spacingMs: Math.min(
+      MAX_RETRY_AFTER_MS,
+      Math.max(SEED_SPACING_MS, policy.spacingMs, gap <= MAX_RETRY_AFTER_MS ? gap : 0),
+    ),
+    successes: 0,
+  };
+};
+
+const retryUntil = ({
+  retryAfter,
+  now,
+}: {
   readonly retryAfter: string | undefined;
   readonly now: number;
-}): TokenPolicy => ({
-  ...policy,
-  lastRequestAt: now,
-  spacingMs: Math.max(
-    SEED_SPACING_MS,
-    policy.spacingMs,
-    policy.lastReadAt === undefined ? 0 : now - policy.lastReadAt,
-  ),
-  successes: 0,
-  blockedUntil:
-    now +
-    Math.min(
-      MAX_RETRY_AFTER_MS,
-      claudeRetryAfterMs({ value: retryAfter, now }) ?? DEFAULT_RETRY_AFTER_MS,
-    ),
-});
+}) =>
+  now +
+  Math.min(
+    MAX_RETRY_AFTER_MS,
+    claudeRetryAfterMs({ value: retryAfter, now }) ?? DEFAULT_RETRY_AFTER_MS,
+  );
 
 const afterSuccess = ({
   policy,
@@ -147,9 +245,8 @@ const afterSuccess = ({
 }): TokenPolicy => {
   const successes = policy.successes + 1;
   const relax = successes >= SUCCESSES_BEFORE_RELAXING && policy.spacingMs > SEED_SPACING_MS;
-  const { blockedUntil: _blockedUntil, ...rest } = policy;
   return {
-    ...rest,
+    ...policy,
     lastRequestAt: now,
     lastReadAt: now,
     successes: relax ? 0 : successes,
@@ -225,10 +322,14 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
       Effect.gen(function* () {
         const existing = accounts.get(key);
         if (existing) return existing;
-        const stored = yield* fs.readFileString(fileFor(key)).pipe(
-          Effect.flatMap(decodeStored),
+        const contents = yield* fs
+          .readFileString(fileFor(key))
+          .pipe(Effect.orElseSucceed(() => ""));
+        const decoded = yield* decodeStored(contents).pipe(
+          Effect.catch(() => decodeLegacyStored(contents).pipe(Effect.map(fromLegacy))),
           Effect.orElseSucceed(() => EMPTY),
         );
+        const stored = clampToNow({ stored: decoded, now: yield* Clock.currentTimeMillis });
         const created = {
           state: yield* SynchronizedRef.make(stored),
           reads: yield* Semaphore.make(1),
@@ -368,12 +469,15 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
       Effect.gen(function* () {
         const stored = yield* SynchronizedRef.get(state);
         const now = yield* Clock.currentTimeMillis;
-        const decided = policyFor({ stored, tokenKey: source.tokenKey });
-        const readingAgeMs = stored.updatedAt === undefined ? null : now - stored.updatedAt;
-        const skipped = isBlocked({ policy: decided, now })
+        const decided = policyFor({ stored, tokenKey: source.tokenKey, now });
+        const touchedAt = latest(stored.updatedAt, stored.lastRequestAt);
+        const endpointTouchedAt = latest(stored.endpointReadAt, stored.lastRequestAt);
+        const within = (time: number | undefined) =>
+          time !== undefined && now - time < decided.spacingMs;
+        const skipped = isBlocked({ stored, now })
           ? "blocked"
-          : reason !== "redemption" && readingAgeMs !== null && readingAgeMs < decided.spacingMs
-            ? stored.updatedBy === "turn"
+          : reason !== "redemption" && within(touchedAt) && within(endpointTouchedAt)
+            ? stored.updatedBy === "turn" && (stored.updatedAt ?? 0) > (endpointTouchedAt ?? 0)
               ? "recent"
               : "spacing"
             : undefined;
@@ -382,11 +486,12 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
             at: isoAt(now),
             ...identity({ key, tokenKey: source.tokenKey, instanceId, reason }),
             skipped,
-            readingAgeMs,
+            readingAgeMs: stored.updatedAt === undefined ? null : now - stored.updatedAt,
+            endpointAgeMs: stored.endpointReadAt === undefined ? null : now - stored.endpointReadAt,
             minSpacingMs: decided.spacingMs,
-            ...(decided.blockedUntil === undefined
+            ...(stored.blockedUntil === undefined
               ? {}
-              : { blockedUntil: isoAt(decided.blockedUntil) }),
+              : { blockedUntil: isoAt(stored.blockedUntil) }),
           });
           return;
         }
@@ -395,11 +500,9 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
           : yield* renew;
         if (!chosen) return;
         const sentAt = yield* Clock.currentTimeMillis;
-        const policy = policyFor({
-          stored: yield* SynchronizedRef.get(state),
-          tokenKey: chosen.tokenKey,
-        });
-        if (isBlocked({ policy, now: sentAt })) return;
+        const current = yield* SynchronizedRef.get(state);
+        const policy = policyFor({ stored: current, tokenKey: chosen.tokenKey, now: sentAt });
+        if (isBlocked({ stored: current, now: sentAt })) return;
         const url = query ? `${USAGE_URL}?${query}` : USAGE_URL;
         const answer = yield* chosen.send(url).pipe(Effect.timeout("10 seconds"), Effect.result);
         const durationMs = (yield* Clock.currentTimeMillis) - sentAt;
@@ -415,12 +518,30 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
             : usage && Result.isFailure(usage)
               ? "decodeError"
               : outcomeOf(status);
+        const refused = outcome === "rateLimited" || outcome === "forbidden";
         const next =
           outcome === "ok"
             ? afterSuccess({ policy, now: sentAt })
-            : outcome === "rateLimited" || outcome === "forbidden"
-              ? afterRefusal({ policy, retryAfter: headers["retry-after"], now: sentAt })
+            : refused
+              ? afterRefusal({ policy, now: sentAt })
               : { ...policy, lastRequestAt: sentAt };
+        const requested = (stored: Stored): Stored => {
+          const { blockedUntil: _blockedUntil, ...rest } = withPolicy({
+            stored,
+            tokenKey: chosen.tokenKey,
+            policy: next,
+            now: sentAt,
+          });
+          return {
+            ...rest,
+            lastRequestAt: Math.max(stored.lastRequestAt ?? 0, sentAt),
+            ...(refused
+              ? { blockedUntil: retryUntil({ retryAfter: headers["retry-after"], now: sentAt }) }
+              : stored.blockedUntil !== undefined && stored.blockedUntil > sentAt
+                ? { blockedUntil: stored.blockedUntil }
+                : {}),
+          };
+        };
         yield* appendLog({
           at: isoAt(sentAt),
           durationMs,
@@ -448,7 +569,7 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
         }
         const read = usage && Result.isSuccess(usage) ? usage.success : undefined;
         if (!read) {
-          yield* change({ key, next: (current) => ({ ...current, token: next }) });
+          yield* change({ key, next: requested });
           return answer;
         }
         const { limits } = claudeOauthUsageToLimits({ usage: read, checkedAt: isoAt(sentAt) });
@@ -458,22 +579,26 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
             : undefined;
         yield* change({
           key,
-          next: (current) => {
-            const { resetCredits: _credits, zeroSpendCap: _zero, ...rest } = current;
+          next: (latestStored) => {
+            const {
+              resetCredits: _credits,
+              zeroSpendCap: _zero,
+              ...rest
+            } = requested(latestStored);
             return {
               ...rest,
               windows: newestWindows({
-                stored: current.windows,
+                stored: latestStored.windows,
                 windows: limits.windows,
                 readAt: sentAt,
                 replace: true,
               }),
               ...(credits ? { resetCredits: credits } : {}),
               ...(limits.zeroSpendCap ? { zeroSpendCap: true } : {}),
-              ...(sentAt >= (current.updatedAt ?? 0)
+              ...(sentAt >= (latestStored.updatedAt ?? 0)
                 ? { updatedAt: sentAt, updatedBy: "read" as const }
                 : {}),
-              token: next,
+              endpointReadAt: Math.max(latestStored.endpointReadAt ?? 0, sentAt),
             };
           },
         });
@@ -484,11 +609,9 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
 
   const limitsOf = Effect.fn("ClaudeUsageCache.limits")(function* ({
     key,
-    tokenKey,
     expired,
   }: {
     readonly key: string | undefined;
-    readonly tokenKey: string | undefined;
     readonly expired: boolean;
   }) {
     const stored =
@@ -500,19 +623,25 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
     if (windows.length > 0) {
       return {
         ...makeUsageLimits({
-          checkedAt: isoAt(Math.max(...windows.map((entry) => entry.readAt))),
+          checkedAt: isoAt(
+            Math.min(
+              ...windows.map((entry) => entry.readAt),
+              ...(stored.resetCredits && stored.endpointReadAt !== undefined
+                ? [stored.endpointReadAt]
+                : []),
+            ),
+          ),
           windows: windows.map((entry) => entry.window),
         }),
         ...(stored.zeroSpendCap ? { zeroSpendCap: true } : {}),
         ...(stored.resetCredits ? { resetCredits: stored.resetCredits } : {}),
       } satisfies ServerProviderUsageLimits;
     }
-    const message =
-      tokenKey !== undefined && isBlocked({ policy: policyFor({ stored, tokenKey }), now })
-        ? CLAUDE_USAGE_RATE_LIMITED_MESSAGE
-        : expired
-          ? CLAUDE_SIGN_IN_EXPIRED_MESSAGE
-          : undefined;
+    const message = isBlocked({ stored, now })
+      ? CLAUDE_USAGE_RATE_LIMITED_MESSAGE
+      : expired
+        ? CLAUDE_SIGN_IN_EXPIRED_MESSAGE
+        : undefined;
     return makeUnavailableUsageLimits({
       checkedAt: isoAt(now),
       reason: "probeFailed",
@@ -604,7 +733,6 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
     const now = yield* Clock.currentTimeMillis;
     return yield* limitsOf({
       key,
-      tokenKey: token ? yield* tokenKeyOf(token) : undefined,
       expired: token !== undefined && !claudeLoginTokenUsable({ token, now }),
     });
   });
@@ -626,7 +754,7 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
       source: { tokenKey: key, send },
       renew: Effect.undefined,
     });
-    return { answer, limits: yield* limitsOf({ key, tokenKey: key, expired: false }) };
+    return { answer, limits: yield* limitsOf({ key, expired: false }) };
   });
 
   return { record, readLogin, loginLimits, readHub };

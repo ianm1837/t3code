@@ -38,7 +38,7 @@ Dates are inclusive UTC. Check `unpricedRecords` for missing prices and `accessR
 
 Use `/usage-limits` for the current model. Pure API keys rarely report quotas. Antigravity can count the same Google account once per environment. It hides Claude and GPT limits until you use some of them. To always see them, turn on **Other models** in the **…** menu next to Antigravity. **Use reset** spends banked Codex or Claude reset credits where supported.
 
-Claude limits update during replies. Opening or refreshing Limits asks Claude for an account's usage only when nothing has updated that account for a while: 20 minutes at first, longer for a sign-in Claude has rate limited, easing back after reads succeed. While Claude asks T3 Code to wait, it waits, and each machine shows the newest reading any environment has.
+Claude limits update during replies. Opening or refreshing Limits asks Claude for an account's full usage at most once every 20 minutes, up to an hour apart after Claude rate limits reads, easing back as reads succeed. While Claude asks T3 Code to wait, it waits, and each machine shows the newest reading any environment has.
 
 ## Connect a CLIProxyAPI hub
 
