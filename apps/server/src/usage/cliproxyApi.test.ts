@@ -1,14 +1,21 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import * as ClaudeUsageCache from "../provider/claudeAccountUsage.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+
+const layerClaudeUsage = ClaudeUsageCache.layerTest.pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+);
 
 const config = {
   kind: "cliproxy",
@@ -129,7 +136,7 @@ function fixture(
     requests,
     api: makeCliproxyApi.pipe(
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(layerClaudeUsage),
     ),
   };
 }
@@ -147,7 +154,7 @@ describe("CLIProxyAPI hub failures", () => {
       const api = yield* makeCliproxyApi.pipe(
         Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(NodeCrypto.layer),
+        Effect.provide(layerClaudeUsage),
       );
       yield* Effect.flip(api.readAccounts(config));
       expect(redirectModes).toEqual(["error"]);

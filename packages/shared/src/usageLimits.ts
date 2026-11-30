@@ -566,11 +566,10 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   return [...accounts.values()];
 }
 
-/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
-export function unshownFailedHubAccounts(
+function shownLimitRows(
   presentations: LimitPresentations,
-): ReadonlyMap<UsageLimitSourceAccount, string> {
-  const resolveKey = limitAccountKeyResolver(presentations);
+  resolveKey: ReturnType<typeof accountKeyResolver>,
+): ReadonlySet<string> {
   const shownRows = new Set<string>();
   for (const [environmentId, presentation] of presentations) {
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -586,6 +585,34 @@ export function unshownFailedHubAccounts(
       }
     }
   }
+  return shownRows;
+}
+
+export function failedProvidersShownElsewhere(
+  presentations: LimitPresentations,
+): ReadonlySet<ServerProvider> {
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const shownRows = shownLimitRows(presentations, resolveKey);
+  const covered = new Set<ServerProvider>();
+  for (const [environmentId, presentation] of presentations) {
+    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      if (
+        provider.usageLimits?.unavailable?.reason === "probeFailed" &&
+        shownRows.has(nativeRowKey(resolveKey, environmentId, provider))
+      ) {
+        covered.add(provider);
+      }
+    }
+  }
+  return covered;
+}
+
+/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
+export function unshownFailedHubAccounts(
+  presentations: LimitPresentations,
+): ReadonlyMap<UsageLimitSourceAccount, string> {
+  const resolveKey = limitAccountKeyResolver(presentations);
+  const shownRows = shownLimitRows(presentations, resolveKey);
   const failed = new Map<UsageLimitSourceAccount, string>();
   for (const [environmentId, presentation] of presentations) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
@@ -970,6 +997,7 @@ export function collectLimitNotices(
   const notices = new Set<string>();
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
+  const coveredProviders = failedProvidersShownElsewhere(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -982,6 +1010,7 @@ export function collectLimitNotices(
       ) {
         continue;
       }
+      if (coveredProviders.has(provider)) continue;
       const notice = limits ? limitsNotice(limits, copy) : null;
       const name = provider.displayName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
