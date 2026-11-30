@@ -2565,7 +2565,9 @@ export const layerServerConfigWsRpc = (options: {
             if (input.limitsOnly === true) {
               yield* Effect.all(
                 [
-                  input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
+                  input.instanceId === undefined && input.readUsage === true
+                    ? usageLimitSources.refresh
+                    : Effect.void,
                   providerRegistry.refreshUsageLimits({
                     instanceId: input.instanceId,
                     readUsage: input.readUsage === true,

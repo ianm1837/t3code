@@ -49,7 +49,6 @@ import {
   type ClaudeLoginAccount,
   claudeKeychainItem,
   claudeLoginAccount,
-  claudeLoginTokenUsable,
   makeClaudeKeychainToken,
   claudeUnverifiedLoginFingerprint,
   makeClaudeLoginIdentity,
@@ -319,11 +318,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             ),
       ),
     );
-    const renewThroughCli = Effect.suspend(() =>
-      Cache.invalidateAll(capabilitiesProbeCache).pipe(
-        Effect.andThen(resolveCapabilities.pipe(Effect.ignore)),
-      ),
-    );
     const renewToken = ({
       version,
       fingerprint,
@@ -331,7 +325,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       readonly version: string;
       readonly fingerprint: string;
     }) =>
-      renewThroughCli.pipe(
+      Effect.suspend(() => Cache.invalidateAll(capabilitiesProbeCache)).pipe(
+        Effect.andThen(Effect.suspend(() => resolveCapabilities.pipe(Effect.ignore))),
         Effect.andThen(resolveLogin(version)),
         Effect.flatMap((login) =>
           login?.token
@@ -352,23 +347,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       readonly read: "limitsView" | "redemption" | undefined;
     }) {
       const allowed = yield* usageAccess;
-      const resolved = yield* resolveLogin(version);
-      const unresolvedExpired =
-        read !== undefined && version !== undefined && allowed && !resolved?.token
-          ? yield* readLoginToken.pipe(
-              Effect.flatMap((token) =>
-                Clock.currentTimeMillis.pipe(
-                  Effect.map(
-                    (now) => token !== undefined && !claudeLoginTokenUsable({ token, now }),
-                  ),
-                ),
-              ),
-            )
-          : false;
-      const login =
-        unresolvedExpired && version
-          ? yield* renewThroughCli.pipe(Effect.andThen(resolveLogin(version)))
-          : resolved;
+      const login = yield* resolveLogin(version);
       const account = login
         ? yield* claudeLoginAccount(login.identity).pipe(
             Effect.provideService(Digest.Digest, digest),
