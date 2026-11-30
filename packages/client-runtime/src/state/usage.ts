@@ -41,28 +41,39 @@ export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): stri
 }
 
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
-const limitsRefreshes = new Map<EnvironmentId, Promise<unknown>>();
+const limitsRefreshes = new Map<
+  EnvironmentId,
+  { readonly promise: Promise<unknown>; readonly read: boolean }
+>();
 
-export async function refreshUsageLimits<A>(
-  environmentId: EnvironmentId,
-  refresh: () => Promise<A>,
+export async function refreshUsageLimits<A>({
+  environmentId,
+  refresh,
   automatic = false,
-): Promise<A | undefined> {
+  read = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly refresh: () => Promise<A>;
+  readonly automatic?: boolean;
+  readonly read?: boolean;
+}): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
-  if (pending !== undefined) {
-    return automatic ? undefined : ((await pending) as A);
+  if (pending !== undefined && (pending.read || !read)) {
+    return automatic ? undefined : ((await pending.promise) as A);
   }
-  const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
   // @effect-diagnostics-next-line globalDate:off
-  if (automatic && Date.now() < refreshAfter) return;
-  const current = Promise.resolve()
+  if (automatic && !read && Date.now() < (limitsRefreshAfter.get(environmentId) ?? 0)) return;
+  const current: Promise<A> = (pending?.promise ?? Promise.resolve())
+    .catch(() => undefined)
     .then(refresh)
     .finally(() => {
-      limitsRefreshes.delete(environmentId);
+      if (limitsRefreshes.get(environmentId)?.promise === current) {
+        limitsRefreshes.delete(environmentId);
+      }
       // @effect-diagnostics-next-line globalDate:off
       limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
     });
-  limitsRefreshes.set(environmentId, current);
+  limitsRefreshes.set(environmentId, { promise: current, read });
   return await current;
 }
 

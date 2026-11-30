@@ -132,7 +132,10 @@ export class ProviderRegistry extends Context.Service<
     readonly refreshModelCatalog: Effect.Effect<void>;
 
     /** Refresh usage limits without login-shell PATH, maintenance, or full health probes. */
-    readonly refreshUsageLimits: (instanceId?: ProviderInstanceId) => Effect.Effect<void>;
+    readonly refreshUsageLimits: (input?: {
+      readonly instanceId?: ProviderInstanceId | undefined;
+      readonly readUsage?: boolean | undefined;
+    }) => Effect.Effect<void>;
 
     readonly getProviderMaintenanceCapabilitiesForInstance: (
       instanceId: ProviderInstanceId,
@@ -1497,68 +1500,77 @@ export const layer = Layer.effect(
       );
     });
 
-    const refreshUsageLimitsInFlightRef = yield* Ref.make<Option.Option<Deferred.Deferred<void>>>(
-      Option.none(),
+    const usageLimitsInFlight = yield* Ref.make<ReadonlyMap<boolean, Deferred.Deferred<void>>>(
+      new Map(),
     );
 
-    const runAllUsageLimits = syncLiveSourcesAndContinue.pipe(
-      Effect.andThen(Ref.get(liveSubsRef)),
-      Effect.flatMap((instances) =>
-        Effect.forEach(instances.values(), (instance) => refreshOneUsage(instance), {
-          concurrency: "unbounded",
-          discard: true,
-        }),
-      ),
-    );
+    const runAllUsageLimits = (readUsage: boolean) =>
+      syncLiveSourcesAndContinue.pipe(
+        Effect.andThen(Ref.get(liveSubsRef)),
+        Effect.flatMap((instances) =>
+          Effect.forEach(
+            instances.values(),
+            (instance) =>
+              refreshOneUsage(instance).pipe(
+                Effect.provideService(UsageRefreshRequested, readUsage),
+              ),
+            { concurrency: "unbounded", discard: true },
+          ),
+        ),
+      );
 
     // Claim and fork together: an interrupt between them would leave a completion nobody settles.
-    const claimUsageLimitsRefresh = Effect.uninterruptibleMask((restore) =>
-      Ref.modify(
-        refreshUsageLimitsInFlightRef,
-        (
-          inFlight,
-        ): readonly [
-          { readonly owner: boolean; readonly completion: Deferred.Deferred<void> },
-          Option.Option<Deferred.Deferred<void>>,
-        ] => {
-          if (Option.isSome(inFlight)) {
-            return [{ owner: false, completion: inFlight.value }, inFlight];
-          }
-          const completion = Deferred.makeUnsafe<void>();
-          return [{ owner: true, completion }, Option.some(completion)];
-        },
-      ).pipe(
-        Effect.tap((claimed) =>
-          claimed.owner
-            ? restore(runAllUsageLimits).pipe(
-                Effect.onExit((exit) =>
-                  Ref.set(refreshUsageLimitsInFlightRef, Option.none()).pipe(
-                    Effect.andThen(Deferred.done(claimed.completion, exit)),
+    const claimUsageLimitsRefresh = (key: boolean) =>
+      Effect.uninterruptibleMask((restore) =>
+        Ref.modify(
+          usageLimitsInFlight,
+          (
+            inFlight,
+          ): readonly [
+            { readonly owner: boolean; readonly completion: Deferred.Deferred<void> },
+            ReadonlyMap<boolean, Deferred.Deferred<void>>,
+          ] => {
+            const pending = inFlight.get(key);
+            if (pending) return [{ owner: false, completion: pending }, inFlight];
+            const completion = Deferred.makeUnsafe<void>();
+            return [{ owner: true, completion }, new Map([...inFlight, [key, completion]])];
+          },
+        ).pipe(
+          Effect.tap((claimed) =>
+            claimed.owner
+              ? restore(runAllUsageLimits(key)).pipe(
+                  Effect.onExit((exit) =>
+                    Ref.update(
+                      usageLimitsInFlight,
+                      (inFlight) =>
+                        new Map([...inFlight].filter(([pendingKey]) => pendingKey !== key)),
+                    ).pipe(Effect.andThen(Deferred.done(claimed.completion, exit))),
                   ),
-                ),
-                Effect.forkDetach,
-              )
-            : Effect.void,
+                  Effect.forkDetach,
+                )
+              : Effect.void,
+          ),
         ),
-      ),
-    );
+      );
 
-    const refreshAllUsageLimits = Effect.fn("refreshAllUsageLimits")(function* () {
-      const claimed = yield* claimUsageLimitsRefresh;
-      yield* Deferred.await(claimed.completion);
-    });
-
-    const refreshUsageLimits = Effect.fn("ProviderRegistry.refreshUsageLimits")(function* (
-      instanceId?: ProviderInstanceId,
-    ) {
+    const refreshUsageLimits = Effect.fn("ProviderRegistry.refreshUsageLimits")(function* ({
+      instanceId,
+      readUsage = false,
+    }: {
+      readonly instanceId?: ProviderInstanceId | undefined;
+      readonly readUsage?: boolean | undefined;
+    }) {
       if (instanceId === undefined) {
-        yield* refreshAllUsageLimits();
+        const claimed = yield* claimUsageLimitsRefresh(readUsage);
+        yield* Deferred.await(claimed.completion);
         return;
       }
       yield* syncLiveSourcesAndContinue;
       const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
       if (!instance) return;
-      yield* refreshOneUsage(instance);
+      yield* refreshOneUsage(instance).pipe(
+        Effect.provideService(UsageRefreshRequested, readUsage),
+      );
     });
 
     return {
@@ -1583,12 +1595,8 @@ export const layer = Layer.effect(
         Effect.catchCause(recoverRefreshFailure),
         Effect.asVoid,
       ),
-      refreshUsageLimits: (instanceId?: ProviderInstanceId) =>
-        refreshUsageLimits(instanceId).pipe(
-          Effect.provideService(UsageRefreshRequested, true),
-          Effect.catchCause(recoverRefreshFailure),
-          Effect.asVoid,
-        ),
+      refreshUsageLimits: (input = {}) =>
+        refreshUsageLimits(input).pipe(Effect.catchCause(recoverRefreshFailure), Effect.asVoid),
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,
       get streamChanges() {

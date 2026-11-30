@@ -2005,12 +2005,14 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
     const sourcesStarted = yield* Deferred.make<void>();
     const providersStarted = yield* Deferred.make<void>();
     const releaseLimits = yield* Deferred.make<void>();
+    const usageReadFlags: Array<boolean | undefined> = [];
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.succeed([provider]),
-        refreshUsageLimits: () =>
-          Deferred.succeed(providersStarted, undefined).pipe(
+        refreshUsageLimits: (input) =>
+          Effect.sync(() => usageReadFlags.push(input?.readUsage)).pipe(
+            Effect.andThen(Deferred.succeed(providersStarted, undefined)),
             Effect.andThen(Deferred.await(releaseLimits)),
           ),
         refreshWorkspaceSnapshot: (input) =>
@@ -2127,6 +2129,16 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
     yield* Deferred.await(providersStarted);
     yield* Deferred.succeed(releaseLimits, undefined);
     assert.deepEqual(yield* Queue.take(responses), { providers: [] });
+
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("limits-read"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: { limitsOnly: true, readUsage: true },
+      headers: Headers.empty,
+    });
+    assert.deepEqual(yield* Queue.take(responses), { providers: [] });
+    assert.deepEqual(usageReadFlags, [false, true]);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

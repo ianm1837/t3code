@@ -57,6 +57,7 @@ import {
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
+import { UsageRefreshRequested } from "@t3tools/provider-core/server/managedProvider";
 import type { ClaudeLoginAccount } from "./claudeLogin.ts";
 import {
   checkClaudeProviderStatus,
@@ -68,6 +69,7 @@ import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
+import * as ClaudeUsageCache from "./claudeAccountUsage.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
@@ -2516,6 +2518,8 @@ it.layer(
         const manifest = yield* Ref.make(ModelManifest.BUNDLED_MODEL_MANIFEST);
         const updateEvents = yield* Ref.make<ReadonlyArray<string>>([]);
         const hookFails = yield* Ref.make(false);
+        const usageGate = yield* Ref.make<Deferred.Deferred<void> | undefined>(undefined);
+        const usageStarted = yield* Queue.unbounded<void>();
         const makeInstance = (name: string) =>
           Effect.gen(function* () {
             const driver = ProviderDriverKind.make("codex");
@@ -2537,6 +2541,12 @@ it.layer(
             const invalidations = yield* Ref.make(0);
             const probes = yield* Ref.make(0);
             const maintenanceReads = yield* Ref.make<ReadonlyArray<boolean | "afterUpdate">>([]);
+            const usageReads = yield* Ref.make<ReadonlyArray<string>>([]);
+            const noteRead = (kind: string) =>
+              Effect.gen(function* () {
+                const requested = yield* UsageRefreshRequested;
+                yield* Ref.update(usageReads, (reads) => [...reads, `${kind}:${requested}`]);
+              });
             const instance = {
               instanceId,
               driverKind: driver,
@@ -2558,12 +2568,20 @@ it.layer(
                   ),
                 getSnapshot: Ref.get(snapshotRef),
                 refresh: Ref.update(probes, (count) => count + 1).pipe(
+                  Effect.andThen(noteRead("check")),
                   Effect.andThen(Ref.get(snapshotRef)),
                 ),
-                refreshUsage: Ref.update(snapshotRef, (current) => ({
-                  ...current,
-                  usageLimits: { checkedAt: "2026-06-10T00:05:00.000Z", windows: [] },
-                })),
+                refreshUsage: noteRead("usage").pipe(
+                  Effect.andThen(Queue.offer(usageStarted, undefined)),
+                  Effect.andThen(Ref.get(usageGate)),
+                  Effect.flatMap((gate) => (gate ? Deferred.await(gate) : Effect.void)),
+                  Effect.andThen(
+                    Ref.update(snapshotRef, (current) => ({
+                      ...current,
+                      usageLimits: { checkedAt: "2026-06-10T00:05:00.000Z", windows: [] },
+                    })),
+                  ),
+                ),
                 streamChanges: Stream.empty,
                 applyUsageLimits: () => Effect.void,
               },
@@ -2590,7 +2608,8 @@ it.layer(
               textGeneration: {} as ProviderInstance["textGeneration"],
             } satisfies ProviderInstance;
             const takeMaintenanceReads = Ref.getAndSet(maintenanceReads, []);
-            return { instance, invalidations, probes, takeMaintenanceReads };
+            const takeUsageReads = Ref.getAndSet(usageReads, []);
+            return { instance, invalidations, probes, takeMaintenanceReads, takeUsageReads };
           });
         const first = yield* makeInstance("codex_first");
         const second = yield* makeInstance("codex_second");
@@ -2684,6 +2703,43 @@ it.layer(
             (entry) => entry.instanceId === first.instance.instanceId,
           );
           assert.strictEqual(refreshedFirst?.usageLimits?.checkedAt, "2026-06-10T00:05:00.000Z");
+
+          yield* first.takeUsageReads;
+          yield* second.takeUsageReads;
+          yield* registry.refresh();
+          yield* registry.refreshInstance(first.instance.instanceId);
+          yield* registry.refreshUsageLimits({ instanceId: first.instance.instanceId });
+          assert.notInclude(yield* first.takeUsageReads, "usage:true");
+          yield* registry.refreshUsageLimits({ readUsage: true });
+          assert.deepStrictEqual(yield* first.takeUsageReads, ["usage:true"]);
+          assert.deepStrictEqual(yield* second.takeUsageReads, ["check:false", "usage:true"]);
+
+          yield* Queue.clear(usageStarted);
+          const gate = yield* Deferred.make<void>();
+          yield* Ref.set(usageGate, gate);
+          const running = yield* Effect.forkChild(
+            Effect.all(
+              [
+                registry.refreshUsageLimits({ readUsage: true }),
+                registry.refreshUsageLimits({ readUsage: true }),
+                registry.refreshUsageLimits(),
+              ],
+              { concurrency: "unbounded", discard: true },
+            ),
+          );
+          yield* Queue.takeN(usageStarted, 4);
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(running);
+          yield* Ref.set(usageGate, undefined);
+          assert.deepStrictEqual((yield* first.takeUsageReads).toSorted(), [
+            "usage:false",
+            "usage:true",
+          ]);
+          assert.deepStrictEqual((yield* second.takeUsageReads).toSorted(), [
+            "usage:false",
+            "usage:true",
+          ]);
+          assert.strictEqual(yield* Queue.size(usageStarted), 0);
 
           yield* first.takeMaintenanceReads;
           yield* Ref.set(updateEvents, []);
@@ -4547,6 +4603,7 @@ it.layer(
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ModelManifest.layerTest),
           Layer.provideMerge(ResetCreditCoordinator.layerTest),
+          Layer.provideMerge(ClaudeUsageCache.layerTest),
           Layer.provideMerge(
             OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
           ),
@@ -4674,6 +4731,7 @@ it.layer(
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ModelManifest.layerTest),
           Layer.provideMerge(ResetCreditCoordinator.layerTest),
+          Layer.provideMerge(ClaudeUsageCache.layerTest),
           Layer.provideMerge(
             OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
           ),
@@ -4797,6 +4855,7 @@ it.layer(
           Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ResetCreditCoordinator.layerTest),
+          Layer.provideMerge(ClaudeUsageCache.layerTest),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
         ),
       );

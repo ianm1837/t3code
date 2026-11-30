@@ -30,7 +30,6 @@ const WINDOWS: Readonly<
 /** Reuse probed display names for streamed bucket types so mid-turn updates target the same row. */
 const OVERAGE_INCLUDED_EVENT_TYPE = "seven_day_overage_included";
 
-// The SDK does not yet type the spend budget returned by `get_usage`.
 const SpendMoney = Schema.Struct({
   amount_minor: Schema.Natural,
   currency: Schema.NonEmptyString,
@@ -87,11 +86,20 @@ export const readClaudeOverageIncludedModel = Effect.fn("readClaudeOverageInclud
 );
 
 const SCOPED_WINDOW_PREFIX = "seven_day_";
+const SCOPED_LABEL_PREFIX = "Weekly · ";
 const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 
 function scopedWindowId(displayName: string): string {
   return `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`;
 }
+
+export const claudeScopedLimitName = (windows: ReadonlyArray<ServerProviderUsageWindow>) =>
+  windows
+    .find(
+      (window) =>
+        window.id.startsWith(SCOPED_WINDOW_PREFIX) && window.label.startsWith(SCOPED_LABEL_PREFIX),
+    )
+    ?.label.slice(SCOPED_LABEL_PREFIX.length);
 
 /** A model-scoped weekly allowance blocks only its own model; an unknown model is not blocked. */
 export function windowLimitsModel(
@@ -110,7 +118,7 @@ function scopedWindow(
   return {
     id: scopedWindowId(displayName),
     kind: "weekly",
-    label: `Weekly · ${displayName}`,
+    label: `${SCOPED_LABEL_PREFIX}${displayName}`,
     windowDurationMins: WEEK_MINS,
     usedPercent: clampPercent(usedPercent),
     ...(resetsAt ? { resetsAt } : {}),
@@ -266,7 +274,6 @@ export function claudeRateLimitEventToUpdate(
   return windows.length > 0 ? { windows } : undefined;
 }
 
-/** get_usage percentages are already 0-100. */
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly checkedAt: string;

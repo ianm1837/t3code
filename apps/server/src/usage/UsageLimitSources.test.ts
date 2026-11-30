@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -20,7 +21,12 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ClaudeUsageCache from "../provider/claudeAccountUsage.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
+
+const layerClaudeUsage = ClaudeUsageCache.layerTest.pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+);
 
 const encodeConfigEvent = Schema.encodeSync(ServerConfigStreamEvent);
 
@@ -57,6 +63,7 @@ it.effect("keeps malformed source URLs encodable for config subscribers", () =>
     );
   }).pipe(
     Effect.provide([
+      layerClaudeUsage,
       Layer.succeed(SecretResolver.SecretResolver, {
         label: (provider) => Effect.succeed(provider),
         read: (references) => Effect.succeed(references.map(() => undefined)),
@@ -161,6 +168,7 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     });
   }).pipe(
     Effect.provide([
+      layerClaudeUsage,
       Layer.succeed(SecretResolver.SecretResolver, {
         label: (provider) => Effect.succeed(provider),
         read: (references) => Effect.succeed(references.map(() => undefined)),
@@ -208,6 +216,7 @@ it.effect("reads a management key from its secret provider", () => {
     expect(authorizations).toEqual(["Bearer resolved-key"]);
   }).pipe(
     Effect.provide([
+      layerClaudeUsage,
       ServerSettings.layerTest({
         usageLimitSources: {
           [UsageLimitSourceId.make("resolved-hub")]: {
@@ -284,6 +293,7 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
     expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
   }).pipe(
     Effect.provide([
+      layerClaudeUsage,
       ServerSettings.layerTest({
         usageLimitSources: {
           [UsageLimitSourceId.make("hub")]: {

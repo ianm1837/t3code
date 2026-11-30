@@ -814,6 +814,8 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * The config stream carries the result.
      */
     limitsOnly: Schema.optional(Schema.Boolean),
+    /** A client is showing Limits; the server decides whether to read provider usage. */
+    readUsage: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),
     /**

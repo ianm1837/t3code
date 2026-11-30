@@ -1,11 +1,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
+import * as ClaudeUsageCache from "../provider/claudeAccountUsage.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+
+const layerClaudeUsage = ClaudeUsageCache.layerTest.pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+);
 
 const config = {
   kind: "cliproxy",
@@ -124,7 +131,7 @@ function fixture(
     requests,
     api: makeCliproxyApi.pipe(
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(layerClaudeUsage),
     ),
   };
 }
@@ -139,7 +146,7 @@ const unreachableHub = (
       HttpClient.HttpClient,
       HttpClient.make((request) => Effect.fail(fail(request))),
     ),
-    Effect.provide(NodeCrypto.layer),
+    Effect.provide(layerClaudeUsage),
   );
 
 describe("CLIProxyAPI hub failures", () => {
@@ -194,7 +201,7 @@ describe("CLIProxyAPI hub failures", () => {
       );
       const api = yield* makeCliproxyApi.pipe(
         Effect.provideService(HttpClient.HttpClient, test),
-        Effect.provide(NodeCrypto.layer),
+        Effect.provide(layerClaudeUsage),
       );
       const error = yield* Effect.flip(api.readAccounts(config));
       expect(error.detail).toContain("401");

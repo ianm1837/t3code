@@ -213,17 +213,50 @@ it("keeps an environment id containing a comma apart from two environments", () 
 
 describe("limits refresh cooldown", () => {
   it("shares an in-flight check and skips duplicate automatic refreshes", async () => {
-    const id = EnvironmentId.make("limits-in-flight");
+    const environmentId = EnvironmentId.make("limits-in-flight");
     const oldCheck = Promise.withResolvers<string>();
-    const first = refreshUsageLimits(id, () => oldCheck.promise, true);
+    const first = refreshUsageLimits({
+      environmentId,
+      refresh: () => oldCheck.promise,
+      automatic: true,
+    });
     const newCheck = vi.fn(async () => "new limits");
-    const manual = refreshUsageLimits(id, newCheck);
-    expect(await refreshUsageLimits(id, newCheck, true)).toBeUndefined();
+    const manual = refreshUsageLimits({ environmentId, refresh: newCheck });
+    expect(
+      await refreshUsageLimits({ environmentId, refresh: newCheck, automatic: true }),
+    ).toBeUndefined();
     expect(newCheck).not.toHaveBeenCalled();
     oldCheck.resolve("old limits");
     expect(await first).toBe("old limits");
     expect(await manual).toBe("old limits");
     expect(newCheck).not.toHaveBeenCalled();
+  });
+
+  it("never lets a republish stand in for a usage read, and never throttles one", async () => {
+    const environmentId = EnvironmentId.make("limits-read");
+    const republish = Promise.withResolvers<string>();
+    const first = refreshUsageLimits({
+      environmentId,
+      refresh: () => republish.promise,
+      automatic: true,
+    });
+    const read = vi.fn(async () => "read limits");
+    const manualRead = refreshUsageLimits({ environmentId, refresh: read, read: true });
+    expect(
+      await refreshUsageLimits({ environmentId, refresh: read, automatic: true }),
+    ).toBeUndefined();
+    republish.resolve("republished");
+    expect(await first).toBe("republished");
+    expect(await manualRead).toBe("read limits");
+    expect(read).toHaveBeenCalledOnce();
+
+    const opened = vi.fn(async () => "opened");
+    const open = () =>
+      refreshUsageLimits({ environmentId, refresh: opened, automatic: true, read: true });
+    expect(await open()).toBe("opened");
+    const [again, shared] = [open(), open()];
+    expect([await again, await shared]).toEqual(["opened", undefined]);
+    expect(opened).toHaveBeenCalledTimes(2);
   });
 });
 

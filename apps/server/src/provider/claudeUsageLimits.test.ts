@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   claudeRateLimitEventToUpdate,
+  claudeScopedLimitName,
   claudeUsageResponseToLimits,
   readClaudeOverageIncludedModel,
 } from "./claudeUsageLimits.ts";
@@ -394,6 +395,29 @@ describe("Fable weekly window from rate-limit events", () => {
     expect(
       claudeRateLimitEventToUpdate(event, noNames)?.windows.map((window) => window.id),
     ).toEqual(["seven_day"]);
+  });
+
+  it("names the window from a stored endpoint reading, so events land on it after a restart", () => {
+    const stored = claudeUsageResponseToLimits({
+      checkedAt,
+      response: {
+        rate_limits_available: true,
+        rate_limits: {
+          seven_day: { utilization: 43, resets_at: "2026-12-02T15:00:00.000Z" },
+          ...({
+            model_scoped: [{ display_name: "Fable", utilization: 1, resets_at: null }],
+          } as object),
+        },
+      },
+    }).limits.windows;
+    const overageIncluded = claudeScopedLimitName(stored);
+    expect(overageIncluded).toBe("Fable");
+    expect(claudeScopedLimitName(stored.filter((window) => window.id === "seven_day"))).toBe(
+      undefined,
+    );
+    expect(claudeRateLimitEventToUpdate(event, { overageIncluded })?.windows[1]).toEqual(
+      fableWeekly(1),
+    );
   });
 
   it("keeps a top-level overage event when only the allowlist names the model", () => {

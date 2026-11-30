@@ -19,7 +19,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { makeManagedServerProvider } from "./managedProvider.ts";
+import { makeManagedServerProvider, UsageRefreshRequested } from "./managedProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -251,6 +251,44 @@ describe("makeManagedServerProvider", () => {
         yield* Fiber.join(waiting);
         yield* Fiber.join(extra);
         assert.strictEqual(yield* Ref.get(calls), 4);
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+  it.effect("keeps a requested usage refresh that waits behind an unrequested one", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<ReadonlyArray<boolean>>([]);
+        const firstStarted = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.succeed(refreshedSnapshot),
+          checkUsageLimits: Effect.gen(function* () {
+            const requested = yield* UsageRefreshRequested;
+            const count = (yield* Ref.updateAndGet(seen, (all) => [...all, requested])).length;
+            if (count === 1) {
+              yield* Deferred.succeed(firstStarted, undefined);
+              yield* Deferred.await(releaseFirst);
+            }
+            return undefined;
+          }),
+          refreshOnInterval: false,
+        });
+        yield* provider.streamChanges.pipe(Stream.take(1), Stream.runDrain);
+        const running = yield* provider.refreshUsage!.pipe(Effect.forkChild);
+        yield* Deferred.await(firstStarted);
+        const waiting = yield* provider.refreshUsage!.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* provider.refreshUsage!.pipe(Effect.provideService(UsageRefreshRequested, true));
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Fiber.join(running);
+        yield* Fiber.join(waiting);
+        assert.deepStrictEqual(yield* Ref.get(seen), [false, true]);
       }),
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
