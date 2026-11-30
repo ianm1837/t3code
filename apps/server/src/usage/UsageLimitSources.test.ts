@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentId, RpcClientId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -37,7 +38,12 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ClaudeUsageCache from "../provider/claudeAccountUsage.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
+
+const layerClaudeUsage = ClaudeUsageCache.layerTest.pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
+);
 
 const encodeConfigEvent = Schema.encodeSync(ServerConfigStreamEvent);
 
@@ -60,6 +66,7 @@ const layerUsageTestEnv = (
   secretResolver: Layer.Layer<SecretResolver.SecretResolver> = layerEmptySecretResolver,
 ) =>
   Layer.mergeAll(
+    layerClaudeUsage,
     layerBackgroundPolicy,
     secretResolver,
     Layer.succeed(HttpClient.HttpClient, httpClient),

@@ -2108,6 +2108,7 @@ export function createServerEnvironmentAtoms<R, E>(
             input.modelCatalogOnly ?? false,
             input.limitsOnly ?? false,
             input.omitProviders ?? options.omitRefreshedProviders === true,
+            input.readUsage ?? false,
           ]),
       },
     }),

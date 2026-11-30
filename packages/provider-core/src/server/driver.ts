@@ -8,7 +8,6 @@ import type {
 import type {
   ProviderDriverKind,
   ResolvedProviderInstanceEnvironment,
-  ProviderInstanceConfig,
   ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
@@ -151,7 +150,6 @@ export interface ProviderDriverCreateInput<Config> {
    * allowed. Read it on each probe: it changes without recreating the instance.
    */
   readonly usageAccess?: Effect.Effect<boolean>;
-  readonly peers?: Effect.Effect<ReadonlyArray<ProviderInstanceConfig>>;
   readonly config: Config;
 }
 
