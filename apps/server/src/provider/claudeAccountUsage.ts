@@ -28,6 +28,7 @@ import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/sn
 
 import * as ServerConfig from "../config.ts";
 import {
+  type ClaudeLoginAccount,
   type ClaudeLoginToken,
   claudeLoginTokenUsable,
   claudeRetryAfterMs,
@@ -84,6 +85,13 @@ const LegacyStored = Schema.Struct({
   reading: Schema.optional(ServerProviderUsageLimits),
   blocked: Schema.optional(Schema.Struct({ until: Schema.Number })),
 });
+const RememberedLogin = Schema.Struct({
+  credentialFingerprint: Schema.String,
+  email: Schema.optional(Schema.String),
+  workspaceId: Schema.optional(Schema.String),
+});
+const decodeRememberedLogin = Schema.decodeEffect(Schema.fromJsonString(RememberedLogin));
+const encodeRememberedLogin = Schema.encodeEffect(Schema.fromJsonString(RememberedLogin));
 const decodeStored = Schema.decodeEffect(Schema.fromJsonString(Stored));
 const decodeLegacyStored = Schema.decodeEffect(Schema.fromJsonString(LegacyStored));
 const encodeStored = Schema.encodeEffect(Schema.fromJsonString(Stored));
@@ -757,7 +765,57 @@ export const make = Effect.fn("ClaudeUsageCache.make")(function* ({
     return { answer, limits: yield* limitsOf({ key, expired: false }) };
   });
 
-  return { record, readLogin, loginLimits, readHub };
+  const remembered = new Map<string, ClaudeLoginAccount | undefined>();
+  const loginFile = (source: string) =>
+    sha256Hex(source).pipe(
+      Effect.provideService(Digest.Digest, digest),
+      Effect.map((name) => path.join(dir, "logins", `${name}.json`)),
+    );
+
+  const rememberedLogin = Effect.fn("ClaudeUsageCache.rememberedLogin")(function* (source: string) {
+    if (remembered.has(source)) return remembered.get(source);
+    const account = yield* fs.readFileString(yield* loginFile(source)).pipe(
+      Effect.flatMap(decodeRememberedLogin),
+      Effect.orElseSucceed(() => undefined),
+    );
+    remembered.set(source, account);
+    return account;
+  }, lock.withPermits(1));
+
+  const rememberLogin = Effect.fn("ClaudeUsageCache.rememberLogin")(function* ({
+    source,
+    account,
+  }: {
+    readonly source: string;
+    readonly account: ClaudeLoginAccount;
+  }) {
+    const known = yield* rememberedLogin(source);
+    if (
+      known?.credentialFingerprint === account.credentialFingerprint &&
+      known.email === account.email &&
+      known.workspaceId === account.workspaceId
+    ) {
+      return;
+    }
+    const kept = {
+      credentialFingerprint: account.credentialFingerprint,
+      ...(account.email ? { email: account.email } : {}),
+      ...(account.workspaceId ? { workspaceId: account.workspaceId } : {}),
+    };
+    remembered.set(source, kept);
+    yield* encodeRememberedLogin(kept).pipe(
+      Effect.flatMap(
+        Effect.fnUntraced(function* (contents) {
+          return yield* writeFileStringAtomically({ filePath: yield* loginFile(source), contents });
+        }),
+      ),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.ignore({ log: true }),
+    );
+  });
+
+  return { record, readLogin, loginLimits, readHub, rememberedLogin, rememberLogin };
 });
 
 export class ClaudeUsageCache extends Context.Service<
