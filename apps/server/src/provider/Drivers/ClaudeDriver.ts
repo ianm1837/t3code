@@ -44,6 +44,7 @@ import {
 import { ClaudeUsageCache } from "../claudeAccountUsage.ts";
 import {
   ClaudeKeychain,
+  claudeAccountFingerprint,
   type ClaudeKeychainRunner,
   type ClaudeLoginAccount,
   claudeKeychainItem,
@@ -325,15 +326,29 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.andThen(Effect.suspend(() => resolveCapabilities.pipe(Effect.ignore))),
     );
     const renewalTried = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const renewOncePerToken = Effect.fn("ClaudeDriver.renewOncePerToken")(
+      function* (token: ClaudeLoginToken) {
+        const tokenKey = yield* sha256Hex(token.accessToken);
+        const tried = yield* Ref.modify(renewalTried, (keys) => [
+          keys.has(tokenKey),
+          new Set([...keys, tokenKey]),
+        ]);
+        if (!tried) yield* renewThroughCli;
+        return !tried;
+      },
+      Effect.provideService(Digest.Digest, digest),
+    );
     const renewToken = ({
       version,
       fingerprint,
+      token,
     }: {
       readonly version: string;
       readonly fingerprint: string;
+      readonly token: ClaudeLoginToken;
     }) =>
-      renewThroughCli.pipe(
-        Effect.andThen(resolveLogin(version)),
+      renewOncePerToken(token).pipe(
+        Effect.flatMap((renewed) => (renewed ? resolveLogin(version) : Effect.undefined)),
         Effect.flatMap((login) =>
           login?.token
             ? claudeLoginAccount(login.identity).pipe(
@@ -345,17 +360,24 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
         Effect.provideService(Digest.Digest, digest),
       );
-    const renewOncePerToken = Effect.fn("ClaudeDriver.renewOncePerToken")(
-      function* (token: ClaudeLoginToken) {
-        const tokenKey = yield* sha256Hex(token.accessToken);
-        const tried = yield* Ref.modify(renewalTried, (keys) => [
-          keys.has(tokenKey),
-          new Set([...keys, tokenKey]),
-        ]);
-        if (!tried) yield* renewThroughCli;
-      },
-      Effect.provideService(Digest.Digest, digest),
-    );
+    const trustedRememberedLogin = Effect.gen(function* () {
+      const remembered = yield* accountUsage.rememberedLogin(loginKey);
+      if (!remembered) return undefined;
+      const own = yield* ClaudeResetCredits.readClaudeOauthAccount(
+        path.join(credentialsDir, ".claude.json"),
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const accountUuid = typeof own?.accountUuid === "string" ? own.accountUuid.trim() : "";
+      const organizationUuid = own?.organizationUuid?.trim() ?? "";
+      if (!accountUuid || !organizationUuid) return remembered;
+      const ownFingerprint = yield* claudeAccountFingerprint({
+        accountUuid,
+        organizationUuid,
+      }).pipe(Effect.provideService(Digest.Digest, digest));
+      return ownFingerprint === remembered.credentialFingerprint ? remembered : undefined;
+    });
     const confirmLogin = Effect.fn("ClaudeDriver.confirmLogin")(
       function* (version: string | undefined) {
         const login = yield* resolveLogin(version);
@@ -387,11 +409,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       let { login, account } = yield* confirmLogin(version);
       if (allowed && read && version) {
         const expired = login?.token ? undefined : yield* expiredToken;
-        const target = login?.token
-          ? account
-          : expired
-            ? yield* accountUsage.rememberedLogin(loginKey)
-            : undefined;
+        const target = login?.token ? account : expired ? yield* trustedRememberedLogin : undefined;
         const token = login?.token ?? expired;
         if (token && target) {
           yield* accountUsage
@@ -401,7 +419,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               reason: read,
               token,
               version,
-              renew: renewToken({ version, fingerprint: target.credentialFingerprint }),
+              renew: renewToken({ version, fingerprint: target.credentialFingerprint, token }),
             })
             .pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
         } else if (expired) {
@@ -426,8 +444,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         }
       }
       const expired = login?.token ? undefined : yield* expiredToken;
-      const remembered =
-        expired && allowed ? yield* accountUsage.rememberedLogin(loginKey) : undefined;
+      const remembered = expired && allowed ? yield* trustedRememberedLogin : undefined;
       const shown = remembered ?? account ?? (yield* fallbackAccount);
       const fingerprint = shown?.credentialFingerprint;
       const withFingerprint = (limits: ServerProviderUsageLimits) =>

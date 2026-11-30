@@ -1215,9 +1215,11 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   const restartedLogin = Effect.fnUntraced(function* ({
     remembered,
     fresh,
+    ownAccount,
   }: {
     readonly remembered: { readonly accountUuid: string; readonly organizationUuid: string };
     readonly fresh: boolean;
+    readonly ownAccount?: { readonly accountUuid: string; readonly organizationUuid: string };
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1229,6 +1231,12 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         JSON.stringify({ claudeAiOauth: { accessToken: "personal-token", expiresAt } }),
       );
     yield* writeToken(1_000);
+    if (ownAccount) {
+      yield* fs.writeFileString(
+        path.join(logins.storageDir, ".claude.json"),
+        JSON.stringify({ oauthAccount: ownAccount }),
+      );
+    }
     const cacheDir = path.join((yield* ServerConfig.ServerConfig).stateDir, "claude-usage");
     const rememberedFingerprint = yield* claudeAccountFingerprint(remembered);
     const loginFile = path.join(
@@ -1336,6 +1344,40 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(read.logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
         expect(renewed.auth.email).toBe("personal@example.com");
         expect(renewed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "tries a failed renewal of an expired sign-in once, not on every look",
+    () =>
+      Effect.gen(function* () {
+        const personal = { accountUuid: "personal-account", organizationUuid: "personal-org" };
+        const login = yield* restartedLogin({ remembered: personal, fresh: false });
+        yield* requestUsage(login.instance);
+        const again = yield* requestUsage(login.instance);
+        expect(login.probes()).toBe(1);
+        expect(login.logins.usageRequests()).toEqual([]);
+        expect(again.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "distrusts a remembered account that the login folder's own account file contradicts",
+    () =>
+      Effect.gen(function* () {
+        const work = { accountUuid: "work-account", organizationUuid: "work-org" };
+        const login = yield* restartedLogin({
+          remembered: work,
+          fresh: true,
+          ownAccount: { accountUuid: "personal-account", organizationUuid: "personal-org" },
+        });
+        const snapshot = yield* requestUsage(login.instance);
+        yield* requestUsage(login.instance);
+        expect(login.probes()).toBe(1);
+        expect(snapshot.usageLimits?.windows).toEqual([]);
+        expect(snapshot.usageLimits?.credentialFingerprint).not.toBe(
+          yield* claudeAccountFingerprint(work),
+        );
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
