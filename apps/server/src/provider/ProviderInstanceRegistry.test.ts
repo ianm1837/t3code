@@ -1332,7 +1332,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
   );
 
   it.live.skipIf(windowsHost)(
-    "renews an expired Claude sign-in once through the CLI before reading on request",
+    "renews an expired Claude sign-in through the CLI only before a read the cache decides to make",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1377,11 +1377,15 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         yield* instance.snapshot.refresh;
         const probesBefore = probes;
 
-        const stillExpired = yield* requestUsage(instance);
-        expect(probes).toBe(probesBefore + 1);
+        const unconfirmed = yield* requestUsage(instance);
+        expect(probes).toBe(probesBefore);
         expect(logins.usageRequests()).toEqual([]);
-        expect(stillExpired.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
+        expect(unconfirmed.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
 
+        yield* writeToken("personal-token", 4_102_444_800_000);
+        yield* instance.snapshot.refresh;
+        yield* writeToken("personal-token", 1_000);
+        const probesConfirmed = probes;
         const started = Promise.withResolvers<void>();
         const done = Promise.withResolvers<void>();
         renews = { started: () => started.resolve(), done: done.promise };
@@ -1390,18 +1394,18 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         yield* writeToken("personal-token", 4_102_444_800_000);
         done.resolve();
         const renewed = yield* Fiber.join(reading);
-        expect(probes).toBe(probesBefore + 2);
+        expect(probes).toBe(probesConfirmed + 1);
         expect(logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
         expect(renewed.auth.email).toBe("personal@example.com");
         expect(renewed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
 
+        renews = undefined;
         yield* writeToken("personal-token", 1_000);
         const expiredWithReading = yield* requestUsage(instance);
         expect(expiredWithReading.usageLimits?.windows.map((window) => window.usedPercent)).toEqual(
           [48],
         );
-        expect(expiredWithReading.usageLimits?.unavailable).toBeUndefined();
-        expect(probes).toBe(probesBefore + 2);
+        expect(probes).toBe(probesConfirmed + 1);
         expect(logins.usageRequests()).toHaveLength(1);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );

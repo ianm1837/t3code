@@ -2006,6 +2006,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
     const providersStarted = yield* Deferred.make<void>();
     const releaseLimits = yield* Deferred.make<void>();
     const usageReadFlags: Array<boolean | undefined> = [];
+    let sourceRefreshes = 0;
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -2056,7 +2057,10 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       ),
       Layer.mock(UsageLimitSources.UsageLimitSources)({
         current: Effect.succeed([]),
-        refresh: Deferred.succeed(sourcesStarted, undefined).pipe(
+        refresh: Effect.sync(() => {
+          sourceRefreshes += 1;
+        }).pipe(
+          Effect.andThen(Deferred.succeed(sourcesStarted, undefined)),
           Effect.andThen(Deferred.await(releaseLimits)),
         ),
       }),
@@ -2120,9 +2124,9 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
 
     yield* server.write(0, {
       _tag: "Request",
-      id: RpcMessage.RequestId("limits-only"),
+      id: RpcMessage.RequestId("limits-read"),
       tag: WS_METHODS.serverRefreshProviders,
-      payload: { limitsOnly: true },
+      payload: { limitsOnly: true, readUsage: true },
       headers: Headers.empty,
     });
     yield* Deferred.await(sourcesStarted);
@@ -2132,13 +2136,14 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
 
     yield* server.write(0, {
       _tag: "Request",
-      id: RpcMessage.RequestId("limits-read"),
+      id: RpcMessage.RequestId("limits-only"),
       tag: WS_METHODS.serverRefreshProviders,
-      payload: { limitsOnly: true, readUsage: true },
+      payload: { limitsOnly: true },
       headers: Headers.empty,
     });
     assert.deepEqual(yield* Queue.take(responses), { providers: [] });
-    assert.deepEqual(usageReadFlags, [false, true]);
+    assert.deepEqual(usageReadFlags, [true, false]);
+    assert.strictEqual(sourceRefreshes, 1);
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
