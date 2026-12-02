@@ -12720,12 +12720,21 @@
   "d709f5b9ca38b7d9": "Sending…",
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "346e42415ac6d374": "Earlier output not shown",
-  "b2732f3a418e059c": "{count, plural, one {{count} pinned thread} other {{count} pinned threads}}",
-  "3004a11f7cf61872": "Collapses the pinned threads.",
-  "27c975125ff3d459": "Expands the pinned threads.",
   "fcbb0fb807f28ffe": "Show provider account",
   "ee1504893044fff8": "Maximize thread",
   "97ef817cf428fd96": "Close thread",
+  "922db6175bbaef23": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pinned thread"],
+        "other": [["count"], " pinned threads"]
+      }
+    ]
+  ],
+  "fba35dcd2aeebbfe": "Collapses the pinned threads.",
+  "6aee314692865189": "Expands the pinned threads.",
   "d6b473a058bd2034": [
     [
       "count",
