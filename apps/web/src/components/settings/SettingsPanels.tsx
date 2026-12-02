@@ -529,7 +529,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Effort display`]
       : []),
     ...(settings.timelineMinimapEnabled !== DEFAULT_UNIFIED_SETTINGS.timelineMinimapEnabled
-      ? ["Timeline minimap"]
+      ? [gt`Timeline minimap`]
       : []),
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? [gt`Render math`]
