@@ -407,8 +407,15 @@ const TRIAGE_MENU_ACTION_IDS = new Set(["settle", "snooze", "unsettle", "unsnooz
 
 const SHELF_COPY = {
   pinned: {
-    label: msg("Pinned", { $context: "thread list section" }),
-    count: msg("{count, plural, one {{count} pinned thread} other {{count} pinned threads}}"),
+    label: msg({ context: "thread list section" })`Pinned`,
+    count: ({ count }: { count: number }) =>
+      msg`${plural(
+        { count },
+        {
+          one: part`${{ count }} pinned thread`,
+          other: part`${{ count }} pinned threads`,
+        },
+      )}`,
     collapse: msg("Collapses the pinned threads."),
     expand: msg("Expands the pinned threads."),
   },
@@ -494,7 +501,7 @@ function ThreadListV2ShelfHeader(
   );
 }
 
-const ACTIVE_SECTION_LABEL = msg("Active", { $context: "thread list section" });
+const ACTIVE_SECTION_LABEL = msg({ context: "thread list section" })`Active`;
 
 export const ThreadListV2ActiveSectionLabel = memo(function ThreadListV2ActiveSectionLabel(props: {
   readonly pane?: "screen" | "sidebar";

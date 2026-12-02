@@ -11501,9 +11501,6 @@
   "d709f5b9ca38b7d9": "Skickar…",
   "55122b5dbc32e6d1": "Identifieringen av leverantörer misslyckades.",
   "346e42415ac6d374": "Tidigare utdata visas inte",
-  "b2732f3a418e059c": "{count, plural, one {{count} fäst tråd} other {{count} fästa trådar}}",
-  "3004a11f7cf61872": "Fäller ihop de fästa trådarna.",
-  "27c975125ff3d459": "Fäller ut de fästa trådarna.",
   "ff8499f923b0d7d6": "Tråd flyttad från",
   "f58539dda26ef3a3": "Tråd flyttad",
   "bec2ae5558e973aa": "från en annan dator",
@@ -11525,6 +11522,18 @@
   "52bae2226f9ab016": "Ta bort",
   "b4ed06cfd051c3f4": "Väck tråd",
   "d49a2e7210b8429e": "Arkivera",
+  "922db6175bbaef23": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fäst tråd"],
+        "other": [["count"], " fästa trådar"]
+      }
+    ]
+  ],
+  "fba35dcd2aeebbfe": "Fäller ihop de fästa trådarna.",
+  "6aee314692865189": "Fäller ut de fästa trådarna.",
   "d5b0e09ba936e07b": "Arbetar",
   "d6b473a058bd2034": [
     [

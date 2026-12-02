@@ -11600,9 +11600,6 @@
   "d709f5b9ca38b7d9": "Enviando…",
   "55122b5dbc32e6d1": "A descoberta de provedores falhou.",
   "346e42415ac6d374": "Saída anterior não mostrada",
-  "b2732f3a418e059c": "{count, plural, one {{count} thread fixada} other {{count} threads fixadas}}",
-  "3004a11f7cf61872": "Recolhe as threads fixadas.",
-  "27c975125ff3d459": "Expande as threads fixadas.",
   "ff8499f923b0d7d6": "Thread movida de",
   "f58539dda26ef3a3": "Thread movida",
   "bec2ae5558e973aa": "de outra máquina",
@@ -11624,6 +11621,18 @@
   "52bae2226f9ab016": "Excluir",
   "b4ed06cfd051c3f4": "Despertar thread",
   "d49a2e7210b8429e": "Arquivar",
+  "922db6175bbaef23": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread fixada"],
+        "other": [["count"], " threads fixadas"]
+      }
+    ]
+  ],
+  "fba35dcd2aeebbfe": "Recolhe as threads fixadas.",
+  "6aee314692865189": "Expande as threads fixadas.",
   "d5b0e09ba936e07b": "Trabalhando",
   "d6b473a058bd2034": [
     [

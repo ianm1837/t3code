@@ -11403,9 +11403,6 @@
   "d709f5b9ca38b7d9": "Sending…",
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "346e42415ac6d374": "Earlier output not shown",
-  "b2732f3a418e059c": "{count, plural, one {{count} pinned thread} other {{count} pinned threads}}",
-  "3004a11f7cf61872": "Collapses the pinned threads.",
-  "27c975125ff3d459": "Expands the pinned threads.",
   "ff8499f923b0d7d6": "Thread moved from",
   "f58539dda26ef3a3": "Thread moved",
   "bec2ae5558e973aa": "from another machine",
@@ -11427,6 +11424,18 @@
   "52bae2226f9ab016": "Delete",
   "b4ed06cfd051c3f4": "Wake thread",
   "d49a2e7210b8429e": "Archive",
+  "922db6175bbaef23": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pinned thread"],
+        "other": [["count"], " pinned threads"]
+      }
+    ]
+  ],
+  "fba35dcd2aeebbfe": "Collapses the pinned threads.",
+  "6aee314692865189": "Expands the pinned threads.",
   "d5b0e09ba936e07b": "Working",
   "d6b473a058bd2034": [
     [

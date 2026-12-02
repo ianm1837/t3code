@@ -11648,9 +11648,6 @@
   "d709f5b9ca38b7d9": "Envoi…",
   "55122b5dbc32e6d1": "La découverte des fournisseurs a échoué.",
   "346e42415ac6d374": "Sortie antérieure non affichée",
-  "b2732f3a418e059c": "{count, plural, one {{count} fil épinglé} other {{count} fils épinglés}}",
-  "3004a11f7cf61872": "Réduit les fils épinglés.",
-  "27c975125ff3d459": "Développe les fils épinglés.",
   "ff8499f923b0d7d6": "Fil déplacé depuis",
   "f58539dda26ef3a3": "Fil déplacé",
   "bec2ae5558e973aa": "depuis une autre machine",
@@ -11672,6 +11669,18 @@
   "52bae2226f9ab016": "Supprimer",
   "b4ed06cfd051c3f4": "Réveiller le fil",
   "d49a2e7210b8429e": "Archiver",
+  "922db6175bbaef23": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil épinglé"],
+        "other": [["count"], " fils épinglés"]
+      }
+    ]
+  ],
+  "fba35dcd2aeebbfe": "Réduit les fils épinglés.",
+  "6aee314692865189": "Développe les fils épinglés.",
   "d5b0e09ba936e07b": "En cours",
   "d6b473a058bd2034": [
     [
