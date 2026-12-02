@@ -1,6 +1,4 @@
 {
-  "7a96450181b3a7e1": "gerade eben",
-  "da9b546545260dfb": "vor {duration}",
   "20bcb51b72f81d18": "Trotzdem laden",
   "ff043b6f11a3c75e": "Diese Datei ist zu groß für die Vorschau.",
   "1cddd78588e82fc5": "Chats",
@@ -4020,6 +4018,10 @@
   "552e139c0166cffe": "Im Tempo",
   "e9a32d3bc6c4b17d": "Unter dem Tempo",
   "b6ce3d3b43671157": "Konto",
+  "b10a2bdd142adcef": ["gelesen ", ["age"]],
+  "172b2db97bfcee47": ["Über ", ["reported"], " von ", ["total"], " Konten"],
+  "49eff77d74bdb02f": ["Segment ", ["index"], ", ", ["account"], ", kein Messwert"],
+  "5f5f6446981ab86f": "Kein Messwert",
   "748868c96e771b99": "Wähle eine Umgebung, um Limits zu sehen.",
   "51aa0219340d940c": "Kein Anbieter in den ausgewählten Umgebungen meldet Abo-Limits.",
   "0feee62454e0bc13": [
@@ -10361,6 +10363,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
+  "3d573847f4aeae85": "gerade eben",
+  "dbedd03d8fcfb5a6": ["vor ", ["duration"]],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
   "f9caec72d5132aad": "Einlösen",
@@ -13186,11 +13190,6 @@
   "e821adbeb7085e2f": "Später",
   "f6b7dae49b652100": "Jetzt installieren",
   "6753deea17e91bf5": "Geteilte ChatGPT-Nutzung",
-  "0e0e9bdbe41da326": "gelesen {age}",
-  "47771187e1c5bd14": "Über {reported} von {total} Konten",
-  "acf004c796d1ce54": "Segment {index}, {account}, kein Messwert",
-  "1d841041ae5438ae": "Kein Messwert",
-  "b06375cc020403e2": "Stand: {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,
@@ -13266,6 +13265,7 @@
   ],
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
+  "b3a6229626fc94e6": ["Stand: ", ["age"]],
   "15e5138588b1ae1d": [
     "noch",
     " ",

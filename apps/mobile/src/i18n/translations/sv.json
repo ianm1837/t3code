@@ -1,6 +1,4 @@
 {
-  "7a96450181b3a7e1": "nyss",
-  "da9b546545260dfb": "för {duration} sedan",
   "20bcb51b72f81d18": "Läs in ändå",
   "ff043b6f11a3c75e": "Filen är för stor för att förhandsgranska.",
   "1cddd78588e82fc5": "Chattar",
@@ -4013,6 +4011,10 @@
   "552e139c0166cffe": "I takt",
   "e9a32d3bc6c4b17d": "Under takten",
   "b6ce3d3b43671157": "Konto",
+  "b10a2bdd142adcef": ["läst ", ["age"]],
+  "172b2db97bfcee47": ["Över ", ["reported"], " av ", ["total"], " konton"],
+  "49eff77d74bdb02f": ["Segment ", ["index"], ", ", ["account"], ", ingen avläsning"],
+  "5f5f6446981ab86f": "Ingen avläsning",
   "748868c96e771b99": "Välj en miljö för att se gränser.",
   "51aa0219340d940c": "Ingen leverantör i de valda miljöerna rapporterar abonnemangsgränser.",
   "0feee62454e0bc13": [
@@ -10261,6 +10263,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": inga konton rapporterades."],
   "b8b564f4038a8c82": [["days"], " d ", ["hours"], " h"],
+  "3d573847f4aeae85": "nyss",
+  "dbedd03d8fcfb5a6": ["för ", ["duration"], " sedan"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " kvar · går ut om ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " kvar"],
   "f9caec72d5132aad": "Använd",
@@ -13034,11 +13038,6 @@
   "e821adbeb7085e2f": "Senare",
   "f6b7dae49b652100": "Installera nu",
   "6753deea17e91bf5": "Delad användning i ChatGPT",
-  "0e0e9bdbe41da326": "läst {age}",
-  "47771187e1c5bd14": "Över {reported} av {total} konton",
-  "acf004c796d1ce54": "Segment {index}, {account}, ingen avläsning",
-  "1d841041ae5438ae": "Ingen avläsning",
-  "b06375cc020403e2": "Läst {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,
@@ -13114,6 +13113,7 @@
   ],
   "d0fa717d49d42313": "Dölj kontots e-postadress",
   "9028c87074e02483": "Visa kontots e-postadress",
+  "b3a6229626fc94e6": ["Läst ", ["age"]],
   "15e5138588b1ae1d": [
     {
       "t": "Text",

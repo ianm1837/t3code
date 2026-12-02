@@ -430,7 +430,7 @@ function SegmentTriggers({
           },
         )}`
       : null,
-    stale && readingAge ? gt("read {age}", { age: readingAge }) : null,
+    stale && readingAge ? gt`read ${{ age: readingAge }}` : null,
   ]
     .filter(Boolean)
     .join(", ");
@@ -585,7 +585,7 @@ function LegendRow({
       {stale && readingAge ? (
         <>
           <ClockAlertIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-          <span className="sr-only">{gt("read {age}", { age: readingAge })}</span>
+          <span className="sr-only">{gt`read ${{ age: readingAge }}`}</span>
         </>
       ) : null}
       <span className="shrink-0 font-semibold text-foreground tabular-nums">
@@ -679,10 +679,7 @@ function PoolBar({
               key={member.account.key}
               account={member.account}
               index={position + 1}
-              label={gt("Segment {index}, {name}, $0 cap", {
-                index: position + 1,
-                name: segmentName(member.account),
-              })}
+              label={gt`Segment ${{ index: position + 1 }}, ${{ name: segmentName(member.account) }}, $0 cap`}
             >
               {gt`$0 cap`}
             </PlaceholderSegment>
@@ -691,10 +688,7 @@ function PoolBar({
               key={member.account.key}
               account={member.account}
               index={position + 1}
-              label={gt("Segment {index}, {name}, no reading", {
-                index: position + 1,
-                name: segmentName(member.account),
-              })}
+              label={gt`Segment ${{ index: position + 1 }}, ${{ name: segmentName(member.account) }}, no reading`}
             >
               {gt({ context: "an account reported no usage for this window" })`No reading`}
             </PlaceholderSegment>
@@ -746,10 +740,7 @@ function PoolWindowCard({
         </span>
         {unreported > 0 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
-            {gt("Across {reported} of {total} accounts", {
-              reported: pool.members.length,
-              total: pool.members.length + unreported,
-            })}
+            {gt`Across ${{ reported: pool.members.length }} of ${{ total: pool.members.length + unreported }} accounts`}
           </span>
         ) : null}
         {nextRefill && pool.columns.length > 1 ? (

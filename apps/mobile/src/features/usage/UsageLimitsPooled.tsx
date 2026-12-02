@@ -225,7 +225,7 @@ function PoolWindowCard({
     readonly account: LimitAccount;
   }) => {
     const age = staleAge(account);
-    return age ? `${label}, ${gt("read {age}", { age })}` : label;
+    return age ? `${label}, ${gt`read ${{ age }}`}` : label;
   };
   const openAccount = (account: LimitAccount) =>
     navigation.navigate("SettingsUsageAccount", {
@@ -268,10 +268,7 @@ function PoolWindowCard({
       {description ? <Text className="text-xs text-foreground-muted">{description}</Text> : null}
       {unreported.length > 0 ? (
         <Text className="text-xs tabular-nums text-foreground-muted">
-          {gt("Across {reported} of {total} accounts", {
-            reported: pool.members.length,
-            total: pool.members.length + unreported.length,
-          })}
+          {gt`Across ${{ reported: pool.members.length }} of ${{ total: pool.members.length + unreported.length }} accounts`}
         </Text>
       ) : null}
       {nextRefill ? (
@@ -294,10 +291,7 @@ function PoolWindowCard({
               accessible={unreported.includes(member.account)}
               accessibilityLabel={
                 unreported.includes(member.account)
-                  ? gt("Segment {index}, {account}, no reading", {
-                      index: index + 1,
-                      account: accountName(member.account, m),
-                    })
+                  ? gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(member.account, m) }}, no reading`
                   : undefined
               }
               className={cn(
@@ -308,7 +302,7 @@ function PoolWindowCard({
             >
               {unreported.includes(member.account) ? (
                 <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                  {gt("No reading", { $context: "an account reported no usage for this window" })}
+                  {gt({ context: "an account reported no usage for this window" })`No reading`}
                 </Text>
               ) : null}
             </View>
@@ -426,10 +420,7 @@ function PoolWindowCard({
             <View
               key={account.key}
               accessible
-              accessibilityLabel={gt("Segment {index}, {account}, no reading", {
-                index: index + 1,
-                account: accountName(account, m),
-              })}
+              accessibilityLabel={gt`Segment ${{ index: index + 1 }}, ${{ account: accountName(account, m) }}, no reading`}
               className="min-h-[44px] flex-row items-center gap-2"
             >
               <View className="size-5 items-center justify-center rounded-md border border-dashed border-border">
@@ -444,7 +435,7 @@ function PoolWindowCard({
                 {accountName(account, m)}
               </Text>
               <Text className="text-xs text-foreground-muted">
-                {gt("No reading", { $context: "an account reported no usage for this window" })}
+                {gt({ context: "an account reported no usage for this window" })`No reading`}
               </Text>
             </View>
           ) : null;
@@ -816,10 +807,9 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               </Text>
               {readingAge ? (
                 <Text className="text-sm text-foreground-muted">
-                  {gt("As of {age}", {
-                    age: readingAge,
-                    $context: "how long ago the usage reading was taken",
-                  })}
+                  {gt({
+                    context: "how long ago the usage reading was taken",
+                  })`As of ${{ age: readingAge }}`}
                 </Text>
               ) : null}
               {window.resetsAt ? (
