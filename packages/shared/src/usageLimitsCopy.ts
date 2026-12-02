@@ -152,16 +152,15 @@ export function formatReadingAge({
 }: {
   readonly checkedAt: string;
   readonly now: number;
-  readonly resolve?: MFunctionType;
+  readonly resolve?: M;
 }): string | null {
   const at = Date.parse(checkedAt);
   if (!Number.isFinite(at)) return null;
-  if (now - at < MINUTE) return resolve(msg("just now", { $context: "when limits were read" }));
+  if (now - at < MINUTE) return resolve(msg({ context: "when limits were read" })`just now`);
   return resolve(
-    msg("{duration} ago", {
-      duration: formatDuration(now - at, resolve),
-      $context: "when limits were read",
-    }),
+    msg({
+      context: "when limits were read",
+    })`${{ duration: formatDuration(now - at, resolve) }} ago`,
   );
 }
 

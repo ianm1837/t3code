@@ -1,6 +1,4 @@
 {
-  "7a96450181b3a7e1": "gerade eben",
-  "da9b546545260dfb": "vor {duration}",
   "58340a699c9ec941": "Nebenchat",
   "ee478f4526b4ca8f": "Thread",
   "e059497cb4d3306a": ["Thread auf ", ["machine"]],
@@ -5772,6 +5770,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
+  "3d573847f4aeae85": "gerade eben",
+  "dbedd03d8fcfb5a6": ["vor ", ["duration"]],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
   "f9caec72d5132aad": "Einlösen",
@@ -12006,11 +12006,6 @@
   "e821adbeb7085e2f": "Später",
   "f6b7dae49b652100": "Jetzt installieren",
   "6753deea17e91bf5": "Geteilte ChatGPT-Nutzung",
-  "0e0e9bdbe41da326": "gelesen {age}",
-  "47771187e1c5bd14": "Über {reported} von {total} Konten",
-  "acf004c796d1ce54": "Segment {index}, {account}, kein Messwert",
-  "1d841041ae5438ae": "Kein Messwert",
-  "b06375cc020403e2": "Stand: {age}",
   "6548d89073d94bb4": [
     {
       "i": 1,
@@ -12029,6 +12024,10 @@
   "552e139c0166cffe": "Im Tempo",
   "e9a32d3bc6c4b17d": "Unter dem Tempo",
   "b6ce3d3b43671157": "Konto",
+  "b10a2bdd142adcef": ["gelesen ", ["age"]],
+  "172b2db97bfcee47": ["Über ", ["reported"], " von ", ["total"], " Konten"],
+  "49eff77d74bdb02f": ["Segment ", ["index"], ", ", ["account"], ", kein Messwert"],
+  "5f5f6446981ab86f": "Kein Messwert",
   "ab1e5c251a7e98be": ["Segment ", ["index"], ", ", ["account"], ", ", ["remaining"], " % übrig"],
   "10dd7f02db88e9bd": [
     "Segment ",
@@ -12093,6 +12092,7 @@
   "1d27750e85c2b8dc": "Konto",
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
+  "b3a6229626fc94e6": ["Stand: ", ["age"]],
   "fb2fe827fc0ce688": "Angemeldet",
   "689e6589f69aad05": "Quelle",
   "15e5138588b1ae1d": [
