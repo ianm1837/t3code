@@ -70,10 +70,10 @@ export function DirectPushNotificationsScreen() {
     : null;
   const connections = Object.values(savedConnectionsById);
   const alertRows = [
-    { kind: "notifyOnCompletion", icon: "checkmark.circle", label: gt("Finished") },
-    { kind: "notifyOnFailure", icon: "exclamationmark.circle", label: gt("Failed") },
-    { kind: "notifyOnApproval", icon: "exclamationmark.shield", label: gt("Needs approval") },
-    { kind: "notifyOnInput", icon: "questionmark.bubble", label: gt("Needs input") },
+    { kind: "notifyOnCompletion", icon: "checkmark.circle", label: gt`Finished` },
+    { kind: "notifyOnFailure", icon: "exclamationmark.circle", label: gt`Failed` },
+    { kind: "notifyOnApproval", icon: "exclamationmark.shield", label: gt`Needs approval` },
+    { kind: "notifyOnInput", icon: "questionmark.bubble", label: gt`Needs input` },
   ] as const;
 
   const handleAlertChange = async ({
@@ -87,24 +87,24 @@ export function DirectPushNotificationsScreen() {
       Effect.runPromiseExit(setDirectPushAlert({ kind, enabled: next })),
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      Dialog.alert(gt("Notifications unavailable"), gt("Could not update notifications."));
+      Dialog.alert(gt`Notifications unavailable`, gt`Could not update notifications.`);
     }
   };
 
   const statusLabel = (environmentId: EnvironmentId) => {
-    if (!connectedEnvironmentIds.includes(environmentId)) return gt("Not connected");
+    if (!connectedEnvironmentIds.includes(environmentId)) return gt`Not connected`;
     const status: DirectPushEnvironmentStatus = statuses.get(environmentId) ?? "registering";
     switch (status) {
       case "ready":
-        return gt("Ready");
+        return gt`Ready`;
       case "no-server-key":
-        return gt("Server has no APNs key");
+        return gt`Server has no APNs key`;
       case "failed":
-        return gt("Couldn't register");
+        return gt`Couldn't register`;
       case "unavailable":
-        return gt("Not allowed on this connection");
+        return gt`Not allowed on this connection`;
       case "registering":
-        return gt("Registering");
+        return gt`Registering`;
     }
   };
 
@@ -118,10 +118,10 @@ export function DirectPushNotificationsScreen() {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
-          gt("Notifications unavailable"),
+          gt`Notifications unavailable`,
           error instanceof Error
             ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
-            : gt("Could not update notifications."),
+            : gt`Could not update notifications.`,
         );
       }
       return;
@@ -134,28 +134,28 @@ export function DirectPushNotificationsScreen() {
     }
     if (outcome.type === "unsupported") {
       Dialog.alert(
-        gt("Notifications unavailable"),
-        gt("Agent notifications are unavailable on this platform."),
+        gt`Notifications unavailable`,
+        gt`Agent notifications are unavailable on this platform.`,
       );
       return;
     }
     setPermission("denied");
     if (outcome.canAskAgain) {
-      Dialog.alert(gt("Notifications disabled"), gt("Notifications were not enabled."));
+      Dialog.alert(gt`Notifications disabled`, gt`Notifications were not enabled.`);
       return;
     }
     Dialog.alert(
-      gt("Notifications disabled"),
-      gt("Notifications were denied for this app. Open Settings to enable them."),
+      gt`Notifications disabled`,
+      gt`Notifications were denied for this app. Open Settings to enable them.`,
       [
-        { text: gt("Cancel"), style: "cancel" },
-        { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+        { text: gt`Cancel`, style: "cancel" },
+        { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
       ],
     );
   };
 
   return (
-    <SettingsScreen title={gt("Notifications")}>
+    <SettingsScreen title={gt`Notifications`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -166,15 +166,12 @@ export function DirectPushNotificationsScreen() {
         }}
       >
         <SettingsSection
-          title={gt("Agent activity")}
-          footer={gt(
-            "Your environments send alerts straight to this device. Each one needs an APNs key installed with {command}.",
-            { command: "t3 push key set" },
-          )}
+          title={gt`Agent activity`}
+          footer={gt`Your environments send alerts straight to this device. Each one needs an APNs key installed with ${{ command: "t3 push key set" }}.`}
         >
           <SettingsSwitchRow
             icon="bell.badge"
-            label={gt("Device Notifications")}
+            label={gt`Device Notifications`}
             disabled={
               saving || permission === "checking" || !AsyncResult.isSuccess(preferencesResult)
             }
@@ -184,8 +181,8 @@ export function DirectPushNotificationsScreen() {
         </SettingsSection>
         {enabled && permission === "granted" && alerts !== null ? (
           <SettingsSection
-            title={gt("Alerts")}
-            footer={gt("Your environments send this device only the alerts turned on here.")}
+            title={gt`Alerts`}
+            footer={gt`Your environments send this device only the alerts turned on here.`}
           >
             {alertRows.map((row) => (
               <SettingsSwitchRow
@@ -199,7 +196,7 @@ export function DirectPushNotificationsScreen() {
           </SettingsSection>
         ) : null}
         {enabled && permission === "granted" && connections.length > 0 ? (
-          <SettingsSection title={gt("Environments")}>
+          <SettingsSection title={gt`Environments`}>
             {connections.map((connection) => (
               <SettingsRow
                 key={connection.environmentId}
