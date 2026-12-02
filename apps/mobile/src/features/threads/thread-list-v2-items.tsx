@@ -1514,23 +1514,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [
             {
               id: "notifications",
-              title: gt("Notifications"),
+              title: gt`Notifications`,
               image: notificationLevel === "off" ? "bell.slash" : "bell",
               subactions: [
                 {
                   id: "notifications:all",
-                  title: gt("All", { $context: "thread notification level" }),
+                  title: gt({ context: "thread notification level" })`All`,
                   state: notificationLevel === "all" ? "on" : "off",
                 },
                 {
                   id: "notifications:needs-me",
-                  title: gt("Needs me", { $context: "thread notification level" }),
-                  subtitle: gt("Approvals and input only"),
+                  title: gt({ context: "thread notification level" })`Needs me`,
+                  subtitle: gt`Approvals and input only`,
                   state: notificationLevel === "needs-me" ? "on" : "off",
                 },
                 {
                   id: "notifications:off",
-                  title: gt("Off", { $context: "thread notification level" }),
+                  title: gt({ context: "thread notification level" })`Off`,
                   state: notificationLevel === "off" ? "on" : "off",
                 },
               ],
