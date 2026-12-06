@@ -252,7 +252,7 @@ it.effect("names an anonymous HTTP quota source by its exact path", () =>
           ),
         ),
       ),
-      NodeCrypto.layer,
+      layerClaudeUsage,
     ]),
   ),
 );

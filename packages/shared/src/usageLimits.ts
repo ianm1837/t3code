@@ -489,7 +489,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
 function shownLimitRows(
   presentations: LimitPresentations,
   resolveKey: ReturnType<typeof accountKeyResolver>,
-): ReadonlySet<string> {
+): Set<string> {
   const shownRows = new Set<string>();
   for (const [environmentId, presentation] of presentations) {
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
