@@ -688,7 +688,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     });
 
   const requestUsage = (instance: ProviderInstance) =>
-    instance.snapshot.refreshUsage!.pipe(
+    instance.snapshot.refreshUsage!().pipe(
       Effect.provideService(UsageRefreshRequested, true),
       Effect.andThen(instance.snapshot.getSnapshot),
     );
@@ -917,7 +917,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
 
         for (const instance of [work, personal]) {
           yield* instance.snapshot.refresh;
-          yield* instance.snapshot.refreshUsage!;
+          yield* instance.snapshot.refreshUsage!();
         }
         expect(logins.usageRequests()).toEqual([]);
 
@@ -1037,7 +1037,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
         const instance = (yield* registry.getInstance(team))!;
         const refreshed = yield* instance.snapshot.refresh;
-        yield* instance.snapshot.refreshUsage!;
+        yield* instance.snapshot.refreshUsage!();
         const afterUsage = yield* instance.snapshot.getSnapshot;
         expect([refreshed.auth.email, afterUsage.auth.email]).toEqual([
           "test@example.com",

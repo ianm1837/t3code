@@ -624,6 +624,7 @@ it.effect(
       expect(updated[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(52);
     }).pipe(
       Effect.provide([
+        layerClaudeUsage,
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(false),
         }),
@@ -710,6 +711,7 @@ it.effect(
       expect(snapshots.map((source) => source.id)).toEqual(["late-hub"]);
     }).pipe(
       Effect.provide([
+        layerClaudeUsage,
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(false),
         }),
@@ -805,6 +807,7 @@ it.effect(
       expect(pollCount).toBe(1);
     }).pipe(
       Effect.provide([
+        layerClaudeUsage,
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
           shouldRunScopeWork: () => Effect.succeed(false),
         }),

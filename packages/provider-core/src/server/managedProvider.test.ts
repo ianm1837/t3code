@@ -168,12 +168,12 @@ describe("makeManagedServerProvider", () => {
           refreshOnInterval: false,
         });
         yield* provider.streamChanges.pipe(Stream.take(1), Stream.runDrain);
-        const running = yield* provider.refreshUsage!.pipe(Effect.forkChild);
+        const running = yield* provider.refreshUsage!().pipe(Effect.forkChild);
         yield* Deferred.await(firstStarted);
-        const waiting = yield* provider.refreshUsage!.pipe(
+        const waiting = yield* provider.refreshUsage!().pipe(
           Effect.forkChild({ startImmediately: true }),
         );
-        yield* provider.refreshUsage!.pipe(Effect.provideService(UsageRefreshRequested, true));
+        yield* provider.refreshUsage!().pipe(Effect.provideService(UsageRefreshRequested, true));
         yield* Deferred.succeed(releaseFirst, undefined);
         yield* Fiber.join(running);
         yield* Fiber.join(waiting);

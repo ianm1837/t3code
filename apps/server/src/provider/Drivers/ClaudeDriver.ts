@@ -101,7 +101,6 @@ import {
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
-  makeClaudeEnvironment,
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -725,7 +724,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ResetCreditCoordinator.refreshAfterRedemption({
           outcome,
           getSnapshot: snapshot.getSnapshot,
-          refresh: (snapshot.refreshUsage ?? Effect.void).pipe(
+          refresh: (snapshot.refreshUsage?.() ?? Effect.void).pipe(
             Effect.ignore,
             Effect.andThen(snapshot.getSnapshot),
           ),
