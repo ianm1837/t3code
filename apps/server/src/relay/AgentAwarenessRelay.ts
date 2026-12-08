@@ -652,7 +652,7 @@ export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make
   );
   let schedulePublishRetry: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   // A not_authorized rejection is permanent for this credential; relinking stores a new one.
-  let rejectedEnvironmentCredential: string | undefined;
+  let rejectedTarget: Target | undefined;
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   // The relay limits publishes per environment, so a 429 pauses every thread. Threads that change
   // during the pause publish their latest state once when it ends.
@@ -703,7 +703,10 @@ export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make
       );
       return;
     }
-    if (relayConfig.environmentCredential === rejectedEnvironmentCredential) {
+    if (
+      rejectedTarget !== undefined &&
+      sink.sameTarget({ previous: rejectedTarget, next: target.target })
+    ) {
       yield* cancelPublishRetries;
       yield* Effect.logDebug("agent activity publish skipped; relay rejected this link", {
         threadId,
@@ -987,14 +990,13 @@ export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
         const error = Cause.findErrorOption(cause);
-        const rejectedCredential = publishedRelayConfig?.environmentCredential;
         if (
-          rejectedCredential !== undefined &&
+          publishedTarget !== undefined &&
           Option.isSome(error) &&
           isRelayAuthInvalidError(error.value) &&
           error.value.reason === "not_authorized"
         ) {
-          rejectedEnvironmentCredential = rejectedCredential;
+          rejectedTarget = publishedTarget;
           return Effect.logWarning(
             "T3 Connect rejected this environment's link; agent activity publishing stops until it is linked again",
           ).pipe(Effect.andThen(cancelPublishRetries));
