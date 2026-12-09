@@ -28,6 +28,7 @@ import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrat
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { selectionWithUsageLeft } from "../orchestration-v2/UsageLimitProfileSwitch.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -241,7 +242,13 @@ const make = Effect.gen(function* () {
           projectId,
           title: input.title,
           titleRenamed: true,
-          modelSelection,
+          modelSelection: selectionWithUsageLeft({
+            selection: modelSelection,
+            providers: yield* providers.getProviders,
+            settings: defaults,
+            projectId,
+            now: DateTime.toEpochMillis(yield* DateTime.now),
+          }),
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },

@@ -120,6 +120,33 @@ export function pickProfileSwitchTarget({
   );
 }
 
+export function selectionWithUsageLeft({
+  selection,
+  providers,
+  settings,
+  projectId,
+  now,
+}: {
+  selection: ModelSelection;
+  providers: ReadonlyArray<ServerProvider>;
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
+  projectId: ProjectId | null;
+  now: number;
+}) {
+  const pinned = providers.find((provider) => provider.instanceId === selection.instanceId);
+  if (pinned === undefined || !exhaustedUsageWindow(pinned, now, selection.model)) return selection;
+  const target = pickProfileSwitchTarget({
+    limited: pinned,
+    model: selection.model,
+    providers,
+    excluded: new Set(),
+    settings,
+    projectId,
+    now,
+  });
+  return target === null ? selection : { ...selection, instanceId: target.instanceId };
+}
+
 export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.switch")(function* ({
   threadId,
   runId,

@@ -24,6 +24,15 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+
+const providerSnapshotsTest = Layer.mergeAll(
+  ServerSettings.layerTest(),
+  Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    listInstances: Effect.succeed([]),
+  }),
+);
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
@@ -47,6 +56,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const outcomeDuringLookup = yield* Ref.make(false);
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
+      providerSnapshotsTest,
       ManagedPolicy.layerTest(),
       // Capture the poll pass so the test drives each due interval directly.
       Layer.mock(Scheduler.Scheduler)({
@@ -236,6 +246,7 @@ it.effect(
       const layerDependencies = Layer.mergeAll(
         NodeCrypto.layer,
         Scheduler.layer,
+        providerSnapshotsTest,
         ManagedPolicy.layerTest(),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
@@ -301,6 +312,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Scheduler.layer,
+      providerSnapshotsTest,
       ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: () =>
@@ -430,6 +442,7 @@ it.effect(
       const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
       const layerDependencies = Layer.mergeAll(
         NodeCrypto.layer,
+        providerSnapshotsTest,
         ManagedPolicy.layerTest(),
         Layer.mock(Scheduler.Scheduler)({
           register: (name, work) =>
