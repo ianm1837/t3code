@@ -963,6 +963,8 @@ it.effect.each([
         assert.equal(stored?.nextRunAt === null, !move.enabled);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("starts a run on another profile while the pinned one is out of usage", () =>
   Effect.gen(function* () {
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
