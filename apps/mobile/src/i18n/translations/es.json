@@ -2840,7 +2840,7 @@
   "f10b70ce3d236ea6": "Permite que los agentes usen el navegador de vista previa de la app.",
   "053874d81eaeaa89": "Límites de uso",
   "0b9bf3c26e587da8": "Reanudar tras los límites de uso",
-  "8ffad40cea3255e8": "Cuando un hilo alcanza un límite de uso, lo continúa de inmediato en otro perfil con sesión iniciada que aún tenga uso disponible, o lo reanuda cuando se restablece el límite. Puedes cancelar la reanudación automática en cada hilo.",
+  "0aba2464406b2e42": "Cuando un hilo, una tarea programada o un flujo de trabajo alcanza un límite de uso, continúa de inmediato en otra cuenta del mismo proveedor con sesión iniciada que aún tenga uso disponible, o se reanuda cuando se restablece el límite. Puedes cancelar la reanudación automática en cada hilo.",
   "f969738f6417c716": "Posponer hasta que se restablezcan los límites",
   "a2311e0445c5d648": "Pospone los hilos hasta que se restablezcan sus límites de uso. Activa la reanudación automática para que el agente continúe tras el restablecimiento.",
   "c3f360650bc87130": "Resolver automáticamente",

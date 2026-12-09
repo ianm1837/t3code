@@ -20623,7 +20623,7 @@
   "54eb3ed5fa2972b7": "Klony trafiają do github.com/owner/repo pod powyższym folderem, jak w ghq.",
   "87925bc70e6eb4fb": "Zresetuj klonowanie do folderów hosta do domyślnego",
   "487cb8e319034ca3": "Uśpij",
-  "8ffad40cea3255e8": "Gdy wątek osiągnie limit użycia, od razu kontynuuj go na innym zalogowanym profilu z niewykorzystanym limitem albo wznów go po zresetowaniu limitu. Automatyczne wznawianie możesz anulować w każdym wątku.",
+  "0aba2464406b2e42": "Gdy wątek, zaplanowane zadanie lub workflow osiągnie limit użycia, od razu kontynuuj na innym zalogowanym koncie tego samego dostawcy z niewykorzystanym limitem albo wznów po zresetowaniu limitu. Automatyczne wznawianie możesz anulować w każdym wątku.",
   "a2311e0445c5d648": "Usypiaj wątki do zresetowania ich limitów użycia. Włącz automatyczne wznawianie, aby kontynuować agenta po resecie.",
   "c3f360650bc87130": "Automatyczne dokańczanie",
   "228fbe1ed8abbc08": "Dokańczaj wątek po scaleniu jego pull requesta. Zamknięte pull requesty nadal są dokańczane automatycznie.",

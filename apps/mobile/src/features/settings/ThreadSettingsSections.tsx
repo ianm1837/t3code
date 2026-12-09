@@ -163,7 +163,7 @@ export function AutoSettleSettingsRows(props: {
           <SettingsSwitchRow
             icon="clock"
             label={gt`Resume after usage limits`}
-            subtitle={gt`When a thread hits a usage limit, continue it right away on another signed-in profile with usage left, or resume it when the limit resets. You can cancel auto-resume in each thread.`}
+            subtitle={gt`When a thread, scheduled task, or workflow hits a usage limit, continue right away on another signed-in account of the same provider with usage left, or resume when the limit resets. You can cancel auto-resume in each thread.`}
             value={uniformMobileSetting(displayTargets, "autoResumeLimitedThreads")}
             disabled={disabledFor("autoResumeLimitedThreads")}
             onValueChange={(value) => writeToAll({ autoResumeLimitedThreads: value })}

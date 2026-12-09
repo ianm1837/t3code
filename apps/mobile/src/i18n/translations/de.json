@@ -2810,7 +2810,7 @@
   "f10b70ce3d236ea6": "Agenten den In-App-Vorschau-Browser nutzen lassen.",
   "053874d81eaeaa89": "Nutzungslimits",
   "0b9bf3c26e587da8": "Nach Nutzungslimits fortsetzen",
-  "8ffad40cea3255e8": "Erreicht ein Thread ein Nutzungslimit, wird er sofort mit einem anderen angemeldeten Profil mit verbleibender Nutzung weitergeführt oder fortgesetzt, sobald das Limit zurückgesetzt wird. Du kannst das automatische Fortsetzen in jedem Thread abbrechen.",
+  "0aba2464406b2e42": "Erreicht ein Thread, eine geplante Aufgabe oder ein Workflow ein Nutzungslimit, geht es sofort mit einem anderen angemeldeten Konto desselben Anbieters mit verbleibender Nutzung weiter, oder es wird fortgesetzt, sobald das Limit zurückgesetzt wird. Du kannst das automatische Fortsetzen in jedem Thread abbrechen.",
   "f969738f6417c716": "Bis zum Zurücksetzen der Limits zurückstellen",
   "a2311e0445c5d648": "Threads zurückstellen, bis ihre Nutzungslimits zurückgesetzt werden. Aktiviere automatisches Fortsetzen, damit der Agent nach dem Zurücksetzen weiterarbeitet.",
   "c3f360650bc87130": "Automatisch erledigen",
