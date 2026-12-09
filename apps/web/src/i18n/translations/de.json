@@ -19235,7 +19235,7 @@
   "54eb3ed5fa2972b7": "Klone landen unter github.com/owner/repo im Ordner oben, wie bei ghq.",
   "87925bc70e6eb4fb": "In Host-Ordner klonen auf Standard zurücksetzen",
   "487cb8e319034ca3": "Zurückstellen",
-  "537b13fd9a0e132a": "Threads automatisch fortsetzen, wenn ihre Nutzungslimits zurückgesetzt werden. Du kannst das automatische Fortsetzen in jedem Thread abbrechen.",
+  "8ffad40cea3255e8": "Erreicht ein Thread ein Nutzungslimit, wird er sofort mit einem anderen angemeldeten Profil mit verbleibender Nutzung weitergeführt oder fortgesetzt, sobald das Limit zurückgesetzt wird. Du kannst das automatische Fortsetzen in jedem Thread abbrechen.",
   "a2311e0445c5d648": "Threads zurückstellen, bis ihre Nutzungslimits zurückgesetzt werden. Aktiviere automatisches Fortsetzen, damit der Agent nach dem Zurücksetzen weiterarbeitet.",
   "c3f360650bc87130": "Automatisch erledigen",
   "228fbe1ed8abbc08": "Einen Thread erledigen, wenn sein Pull Request gemergt wird. Geschlossene Pull Requests werden weiterhin automatisch erledigt.",

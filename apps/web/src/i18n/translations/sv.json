@@ -19065,7 +19065,7 @@
   "54eb3ed5fa2972b7": "Kloner hamnar i github.com/owner/repo under mappen ovan, som ghq.",
   "87925bc70e6eb4fb": "Återställ kloning till värdmappar till standard",
   "487cb8e319034ca3": "Snooza",
-  "537b13fd9a0e132a": "Återuppta trådar automatiskt när deras användningsgränser återställs. Du kan avbryta automatisk återupptagning i varje tråd.",
+  "8ffad40cea3255e8": "När en tråd når en användningsgräns, fortsätt den direkt med en annan inloggad profil som har användning kvar, eller återuppta den när gränsen återställs. Du kan avbryta automatisk återupptagning i varje tråd.",
   "a2311e0445c5d648": "Snooza trådar tills deras användningsgränser återställs. Aktivera automatisk återupptagning för att fortsätta agenten efter återställningen.",
   "c3f360650bc87130": "Markera som klar automatiskt",
   "228fbe1ed8abbc08": "Markera en tråd som klar när dess pull request mergas. Stängda pull requests markeras fortfarande som klara automatiskt.",
