@@ -1542,6 +1542,7 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
       sql,
       scheduler: { register: () => Effect.void },
       settings: {
+        autoResumeLimitedThreads: true,
         providerInstances: {
           [ProviderInstanceId.make("personal")]: {
             driver: ProviderDriverKind.make("claudeAgent"),
