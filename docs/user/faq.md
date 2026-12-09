@@ -6,7 +6,7 @@ T3 Code is free. Use your existing Claude Code subscription or another [provider
 
 ## Can I add a bunch of accounts for one provider?
 
-I don't think T3 Code is the right place to manage a pile of accounts. If we add an auto-switcher, we are risking TOS bans for our users.
+I don't think T3 Code is the right place to manage a pile of accounts. With **Resume after usage limits** on, a thread that hits a usage limit continues on another signed-in account of the same provider that has usage left. That can risk a TOS ban, so check your provider's terms before relying on it.
 
 A separate work account is fine. Setup for two: [Codex](./providers-codex.md#use-multiple-accounts) · [Claude](./providers-claude.md#multiple-accounts-and-presets). For a bigger pool, manage them outside T3 Code with a self-hosted proxy like [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). I walked through how I use 6 Claude subs and 3 Codex subs in [this video](https://www.youtube.com/watch?v=D8PikZ1KhUo), and wrote up the setup in [this guide](https://gist.github.com/t3dotgg/59a521d2ee8d70aaf90e280c175072af). Hand it to your agent and it will walk you through it. Early apologies if it gets you banned 💀 After you set up a hub, T3 Code can show its pooled limits under Usage. [Connect a hub](./usage.md#connect-a-cliproxyapi-hub)
 

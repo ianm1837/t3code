@@ -635,7 +635,7 @@ export function ServerSettingsScreen() {
                 title={m(msg("Usage limits"))}
                 footer={m(
                   msg(
-                    "Snoozed threads continue only if resuming is on. You can cancel a resume in its thread.",
+                    "If resuming is on, a limited thread, scheduled task, or workflow continues right away on another signed-in account of the same provider with usage left. Snoozed threads continue only if resuming is on. You can cancel a resume in its thread.",
                   ),
                 )}
               >

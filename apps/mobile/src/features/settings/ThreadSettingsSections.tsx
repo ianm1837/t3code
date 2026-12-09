@@ -164,7 +164,7 @@ export function AutoSettleSettingsRows({ page }: { readonly page: ScopedSettings
         <SettingsSection
           separated
           title={gt`Usage limits`}
-          footer={gt`Snoozed threads continue only if resuming is on. You can cancel a resume in its thread.`}
+          footer={gt`If resuming is on, a limited thread, scheduled task, or workflow continues right away on another signed-in account of the same provider with usage left. Snoozed threads continue only if resuming is on. You can cancel a resume in its thread.`}
         >
           {switchRow(
             "autoResumeLimitedThreads",
