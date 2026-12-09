@@ -722,7 +722,7 @@ export function ServerSettingsScreen() {
                   m(msg("Resume after usage limits")),
                   m(
                     msg(
-                      "When a thread hits a usage limit, continue it right away on another signed-in profile with usage left, or resume it when the limit resets. You can cancel auto-resume in each thread.",
+                      "When a thread, scheduled task, or workflow hits a usage limit, continue right away on another signed-in account of the same provider with usage left, or resume when the limit resets. You can cancel auto-resume in each thread.",
                     ),
                   ),
                 )}
