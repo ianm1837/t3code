@@ -3,17 +3,22 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
-  RunId,
-  type OrchestrationV2Run,
   type ServerProvider,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 
-import { instancesOfTrailingFailures, pickProfileSwitchTarget } from "./UsageLimitProfileSwitch.ts";
+import { pickProfileSwitchTarget, selectionWithUsageLeft } from "./UsageLimitProfileSwitch.ts";
 
 const now = Date.parse("2026-12-08T12:00:00.000Z");
 const model = "claude-opus-5-5";
 
-const claude = (id: string, overrides: Partial<ServerProvider> = {}): ServerProvider => ({
+const claude = ({
+  id,
+  overrides = {},
+}: {
+  id: string;
+  overrides?: Partial<ServerProvider>;
+}): ServerProvider => ({
   instanceId: ProviderInstanceId.make(id),
   driver: ProviderDriverKind.make("claudeAgent"),
   displayName: id,
@@ -30,21 +35,32 @@ const claude = (id: string, overrides: Partial<ServerProvider> = {}): ServerProv
   ...overrides,
 });
 
-const used = (usedPercent: number) => ({
-  checkedAt: "2026-12-08T11:00:00.000Z",
-  windows: [
-    {
-      id: "five_hour",
-      kind: "session" as const,
-      label: "Session",
-      usedPercent,
-      resetsAt: "2026-12-08T15:00:00.000Z",
-    },
-  ],
+const window = (usedPercent: number): ServerProviderUsageWindow => ({
+  id: "five_hour",
+  kind: "session",
+  label: "Session",
+  usedPercent,
+  resetsAt: "2026-12-08T15:00:00.000Z",
 });
+
+const fableWeekly: ServerProviderUsageWindow = {
+  id: "seven_day_fable",
+  kind: "weekly",
+  label: "Weekly · Fable",
+  usedPercent: 100,
+  resetsAt: "2026-12-10T12:00:00.000Z",
+};
+
+const limits = (windows: ReadonlyArray<ServerProviderUsageWindow>) => ({
+  checkedAt: "2026-12-08T11:00:00.000Z",
+  windows: [...windows],
+});
+
+const used = (usedPercent: number) => limits([window(usedPercent)]);
 
 const settings = {
   ...DEFAULT_SERVER_SETTINGS,
+  autoResumeLimitedThreads: true,
   providerInstances: Object.fromEntries(
     ["work", "personal", "spare", "codex"].map((id) => [
       id,
@@ -53,7 +69,13 @@ const settings = {
   ),
 } as typeof DEFAULT_SERVER_SETTINGS;
 
-const pick = (providers: ReadonlyArray<ServerProvider>, excluded: ReadonlyArray<string> = []) =>
+const pick = ({
+  providers,
+  excluded = [],
+}: {
+  providers: ReadonlyArray<ServerProvider>;
+  excluded?: ReadonlyArray<string>;
+}) =>
   pickProfileSwitchTarget({
     limited: providers[0]!,
     model,
@@ -70,30 +92,65 @@ const pick = (providers: ReadonlyArray<ServerProvider>, excluded: ReadonlyArray<
 describe("pickProfileSwitchTarget", () => {
   it("picks the profile with the most usage left", () => {
     expect(
-      pick([
-        claude("work", { usageLimits: used(100) }),
-        claude("personal", { usageLimits: used(70) }),
-        claude("spare", { usageLimits: used(20) }),
-      ]),
+      pick({
+        providers: [
+          claude({ id: "work", overrides: { usageLimits: used(100) } }),
+          claude({ id: "personal", overrides: { usageLimits: used(70) } }),
+          claude({ id: "spare", overrides: { usageLimits: used(20) } }),
+        ],
+      }),
     ).toBe("spare");
+  });
+
+  it("ranks a profile without a usage reading after every profile with one", () => {
+    expect(
+      pick({
+        providers: [
+          claude({ id: "work", overrides: { usageLimits: used(100) } }),
+          claude({ id: "personal" }),
+          claude({ id: "spare", overrides: { usageLimits: used(90) } }),
+        ],
+      }),
+    ).toBe("spare");
+  });
+
+  it("ignores another model's weekly allowance when judging room", () => {
+    expect(
+      pick({
+        providers: [
+          claude({ id: "work", overrides: { usageLimits: used(100) } }),
+          claude({
+            id: "personal",
+            overrides: { usageLimits: limits([window(10), fableWeekly]) },
+          }),
+          claude({ id: "spare", overrides: { usageLimits: used(50) } }),
+        ],
+      }),
+    ).toBe("personal");
   });
 
   it("prefers a profile that resumes the same session over one with more room", () => {
     expect(
-      pick([
-        claude("work", { usageLimits: used(100) }),
-        claude("personal", {
-          usageLimits: used(0),
-          continuation: { groupKey: "claude:home:/home/user/.claude-personal" },
-        }),
-        claude("spare", { usageLimits: used(90) }),
-      ]),
+      pick({
+        providers: [
+          claude({ id: "work", overrides: { usageLimits: used(100) } }),
+          claude({
+            id: "personal",
+            overrides: {
+              usageLimits: used(0),
+              continuation: { groupKey: "claude:home:/home/user/.claude-personal" },
+            },
+          }),
+          claude({ id: "spare", overrides: { usageLimits: used(90) } }),
+        ],
+      }),
     ).toBe("spare");
   });
 
   it.each([
     ["is also out", { usageLimits: used(100) }],
     ["is signed out", { auth: { status: "unauthenticated" as const } }],
+    ["has an unknown sign-in", { auth: { status: "unknown" as const } }],
     [
       "is the same account",
       { auth: { status: "authenticated" as const, email: "work@example.com" } },
@@ -104,32 +161,45 @@ describe("pickProfileSwitchTarget", () => {
       { driver: ProviderDriverKind.make("codex"), instanceId: ProviderInstanceId.make("codex") },
     ],
   ])("stays put when the only other profile %s", (_name, overrides) => {
-    expect(pick([claude("work"), claude("personal", overrides)])).toBeNull();
+    expect(
+      pick({ providers: [claude({ id: "work" }), claude({ id: "personal", overrides })] }),
+    ).toBeNull();
   });
 
-  it("never returns to a profile this thread already ran out on", () => {
-    expect(pick([claude("work"), claude("personal")], ["personal"])).toBeNull();
+  it("never returns to a profile this thread already ran out on, or its account", () => {
+    const shared = { auth: { status: "authenticated" as const, email: "shared@example.com" } };
+    expect(
+      pick({
+        providers: [
+          claude({ id: "work" }),
+          claude({ id: "personal", overrides: shared }),
+          claude({ id: "spare", overrides: shared }),
+        ],
+        excluded: ["personal"],
+      }),
+    ).toBeNull();
   });
 });
 
-describe("instancesOfTrailingFailures", () => {
-  it("collects the profiles of the failed runs since the last run that did not fail", () => {
-    const run = (ordinal: number, instance: string, status: OrchestrationV2Run["status"]) =>
-      ({
-        id: RunId.make(`run:${ordinal}`),
-        ordinal,
-        status,
-        startedAt: "2026-12-08T11:00:00.000Z",
-        completedAt: null,
-        providerInstanceId: ProviderInstanceId.make(instance),
-      }) as unknown as OrchestrationV2Run;
-    const runs = [
-      run(1, "spare", "failed"),
-      run(2, "spare", "completed"),
-      run(3, "work", "failed"),
-      run(4, "personal", "failed"),
-      run(5, "spare", "queued"),
-    ];
-    expect([...instancesOfTrailingFailures(runs)].toSorted()).toEqual(["personal", "work"]);
+describe("selectionWithUsageLeft", () => {
+  const selection = { instanceId: ProviderInstanceId.make("work"), model };
+
+  it.each([
+    ["the pinned profile is out", used(100), true, "personal"],
+    ["only another model's allowance is out", limits([window(10), fableWeekly]), true, "work"],
+    ["profile switching is off", used(100), false, "work"],
+  ] as const)("starts on the right profile when %s", (_name, usageLimits, autoResume, expected) => {
+    expect(
+      selectionWithUsageLeft({
+        selection,
+        providers: [
+          claude({ id: "work", overrides: { usageLimits } }),
+          claude({ id: "personal", overrides: { usageLimits: used(10) } }),
+        ],
+        settings: { ...settings, autoResumeLimitedThreads: autoResume },
+        projectId: null,
+        now,
+      }).instanceId,
+    ).toBe(expected);
   });
 });
