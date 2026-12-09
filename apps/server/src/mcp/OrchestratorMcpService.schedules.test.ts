@@ -13,6 +13,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Projects from "../project/ProjectService.ts";
+import * as ProviderInstances from "../provider/ProviderInstanceRegistry.ts";
 import * as Providers from "../provider/ProviderRegistry.ts";
 import * as Schedules from "../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -34,6 +35,7 @@ const dependencies = Layer.mergeAll(
   }),
   Layer.mock(Projects.ProjectService)({}),
   Layer.mock(Providers.ProviderRegistry)({}),
+  Layer.mock(ProviderInstances.ProviderInstanceRegistry)({}),
   Layer.mock(ProviderAdapters.ProviderAdapterRegistryV2)({}),
   Layer.mock(Threads.ThreadManagementService)({}),
   Layer.mock(Launch.ThreadLaunchService)({}),

@@ -27,6 +27,15 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+
+const providerSnapshotsTest = Layer.mergeAll(
+  ServerSettings.layerTest(),
+  Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    listInstances: Effect.succeed([]),
+  }),
+);
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
@@ -184,6 +193,7 @@ const withService = <A, E>(
         ScheduledTaskService.ScheduledTaskWebhookOrigin,
         Effect.succeed({ relayHookBaseUrl: options.relayHookBaseUrl ?? null }),
       ),
+      providerSnapshotsTest,
       ManagedPolicy.layerTest(options.policy),
     );
     return yield* Effect.gen(function* () {
