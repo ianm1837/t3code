@@ -966,7 +966,7 @@ it.effect.each([
 it.effect("starts a run on another profile while the pinned one is out of usage", () =>
   Effect.gen(function* () {
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
-    const profile = (id: string, usedPercent: number): ServerProvider => ({
+    const profile = ({ id, usedPercent }: { id: string; usedPercent: number }): ServerProvider => ({
       instanceId: ProviderInstanceId.make(id),
       driver: ProviderDriverKind.make("claudeAgent"),
       enabled: true,
@@ -995,6 +995,7 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
       Layer.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({
+            autoResumeLimitedThreads: true,
             providerInstances: {
               [ProviderInstanceId.make("personal")]: {
                 driver: ProviderDriverKind.make("claudeAgent"),
@@ -1003,7 +1004,10 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
           }),
           Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
             listInstances: Effect.succeed(
-              [profile("claudeAgent", 100), profile("personal", 30)].map(
+              [
+                profile({ id: "claudeAgent", usedPercent: 100 }),
+                profile({ id: "personal", usedPercent: 30 }),
+              ].map(
                 (snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never,
               ),
             ),

@@ -126,10 +126,10 @@ const makeSweep = Effect.gen(function* () {
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
           const switched =
             preferences.autoResumeLimitedThreads &&
-            Date.parse(command.limitRecovery.resetAt) > nowMs &&
             (yield* switchProfileAfterUsageLimit({
               threadId: thread.id,
               runId: command.limitRecovery.runId,
+              resetAt: command.limitRecovery.resetAt,
               settings: preferences,
               now: nowMs,
             }).pipe(

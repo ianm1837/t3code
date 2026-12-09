@@ -968,7 +968,8 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
-    command.usageLimitContinuationOfRunId !== undefined
+    command.usageLimitContinuationOfRunId !== undefined ||
+    command.manualContinuationOfRunId !== undefined
   );
 }
 
@@ -8121,7 +8122,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (command.createdBy !== "user" &&
+          (yield* stopReachedRun(command, command.threadId, source.id)))
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -8695,20 +8698,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
-    const notification =
-      command.manualContinuationOfRunId === undefined
-        ? command.notification
-        : {
-            source: { kind: "system" as const },
-            outcome: "updated" as const,
-            summary: "Resumed thread",
-          };
-    const dispatchText =
-      command.manualContinuationOfRunId !== undefined
-        ? ""
-        : delegatedCompletion === undefined
-          ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+    const plainResume =
+      command.manualContinuationOfRunId !== undefined &&
+      (command.createdBy === "user" || command.text === "");
+    const notification = plainResume
+      ? {
+          source: { kind: "system" as const },
+          outcome: "updated" as const,
+          summary: "Resumed thread",
+        }
+      : command.notification;
+    const dispatchText = plainResume
+      ? ""
+      : delegatedCompletion === undefined
+        ? command.text
+        : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
         ? null

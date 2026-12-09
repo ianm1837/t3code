@@ -20,7 +20,11 @@ import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
-import { profileSwitchCommand, profileSwitchPrompt } from "./UsageLimitProfileSwitch.ts";
+import {
+  profileSwitchCommand,
+  profileSwitchPrompt,
+  switchProfileAfterUsageLimit,
+} from "./UsageLimitProfileSwitch.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -51,6 +55,7 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -5248,135 +5253,257 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       }),
   );
 
-  it.effect.each(["prompt", "resend"] as const)(
-    "continues a usage-limited run on another profile with a %s and releases its held queue",
-    (mode) =>
-      Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const events = yield* EventSink.EventSinkV2;
-        const threadId = ThreadId.make(`profile-switch:${mode}`);
-        const projectId = ProjectId.make(`profile-switch:project:${mode}`);
-        const now = yield* DateTime.now;
-        yield* seedProject({
-          projectId,
-          title: "Profile switch project",
-          workspaceRoot: process.cwd(),
-          defaultModelSelection: modelSelection,
-          createdAt: DateTime.formatIso(now),
-        });
+  const profileSnapshot = ({
+    instanceId,
+    usedPercent,
+    resetsAt,
+  }: {
+    instanceId: ProviderInstanceId;
+    usedPercent: number;
+    resetsAt: string;
+  }): ServerProvider => ({
+    instanceId,
+    driver,
+    displayName: instanceId,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated", email: `${instanceId}@example.com` },
+    checkedAt: resetsAt,
+    models: [{ slug: modelSelection.model, name: "GPT", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: resetsAt,
+      windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt }],
+    },
+  });
+
+  const seedLimitedThread = ({ name, stopped }: { name: string; stopped: boolean }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make(`profile-switch:${name}`);
+      const projectId = ProjectId.make(`profile-switch:project:${name}`);
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 3 }));
+      yield* seedProject({
+        projectId,
+        title: "Profile switch project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(now),
+      });
+      const settings = yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [alternateInstanceId]: { enabled: true } } },
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`profile-switch:create:${name}`),
+        threadId,
+        projectId,
+        title: "Limited thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      for (const [suffix, dispatchMode] of [
+        ["start", { type: "defer_start" }],
+        ["queue", { type: "queue_after_active" }],
+      ] as const) {
         yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`profile-switch:create:${mode}`),
+          type: "message.dispatch",
+          commandId: CommandId.make(`profile-switch:${suffix}:${name}`),
           threadId,
-          projectId,
-          title: "Limited thread",
+          messageId: MessageId.make(`profile-switch:${suffix}:${name}`),
+          text: suffix === "start" ? "Start work." : "Follow up.",
+          attachments: [],
           modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
+          dispatchMode,
           createdBy: "user",
           creationSource: "web",
         });
-        for (const [suffix, dispatchMode] of [
-          ["start", { type: "defer_start" }],
-          ["queue", { type: "queue_after_active" }],
-        ] as const) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`profile-switch:${suffix}:${mode}`),
-            threadId,
-            messageId: MessageId.make(`profile-switch:${suffix}:${mode}`),
-            text: suffix === "start" ? "Start work." : "Follow up.",
-            attachments: [],
-            dispatchMode,
-            createdBy: "user",
-            creationSource: "web",
-          });
-        }
-        const [source, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs as [
-          OrchestrationV2Run,
-          OrchestrationV2Run,
-        ];
-        yield* events.write({
-          events: [
-            {
-              id: EventId.make(`profile-switch:hold:${mode}`),
-              type: "run.updated",
-              threadId,
-              occurredAt: now,
-              payload: { ...queued, queueHeld: true },
-            },
-            {
-              id: EventId.make(`profile-switch:failed:${mode}`),
-              type: "run.updated",
-              threadId,
-              occurredAt: now,
-              payload: { ...source, status: "failed", completedAt: now },
-            },
-            {
-              id: EventId.make(`profile-switch:error:${mode}`),
-              type: "turn-item.updated",
-              threadId,
-              occurredAt: now,
-              payload: {
-                id: TurnItemId.make(`profile-switch:error:${mode}`),
-                type: "error",
-                threadId,
-                runId: source.id,
-                nodeId: source.rootNodeId,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 2,
-                status: "failed",
-                title: "Usage limit reached",
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
-                failure: {
-                  class: "usage_limit",
-                  message: "Plan limit reached.",
-                  code: "usageLimitExceeded",
-                  retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 3 })),
+      }
+      const [source, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs as [
+        OrchestrationV2Run,
+        OrchestrationV2Run,
+      ];
+      const item = {
+        threadId,
+        runId: source.id,
+        nodeId: source.rootNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      yield* events.write({
+        events: [
+          ...(stopped
+            ? [
+                {
+                  id: EventId.make(`profile-switch:stop:${name}`),
+                  type: "turn-item.updated" as const,
+                  threadId,
+                  occurredAt: now,
+                  payload: {
+                    ...item,
+                    id: TurnItemId.make(`profile-switch:stop:${name}`),
+                    type: "run_interrupt_request" as const,
+                    ordinal: 1,
+                    status: "completed" as const,
+                    title: "Interrupt requested",
+                    message: "Stopped by user",
+                  },
                 },
+              ]
+            : []),
+          {
+            id: EventId.make(`profile-switch:failed:${name}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "failed", completedAt: now },
+          },
+          {
+            id: EventId.make(`profile-switch:error:${name}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...item,
+              id: TurnItemId.make(`profile-switch:error:${name}`),
+              type: "error",
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+                resetAt,
               },
             },
-          ],
+          },
+        ],
+      });
+      const switchProfile = switchProfileAfterUsageLimit({
+        threadId,
+        runId: source.id,
+        resetAt,
+        settings,
+        now: DateTime.toEpochMillis(now),
+      }).pipe(
+        Effect.provideService(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+          getInstance: () => Effect.undefined,
+          listInstances: Effect.succeed(
+            [
+              { instance: providerInstance, usedPercent: 100 },
+              { instance: alternateProviderInstance, usedPercent: 20 },
+            ].map(({ instance, usedPercent }) => ({
+              ...instance,
+              snapshot: {
+                getSnapshot: Effect.succeed(
+                  profileSnapshot({
+                    instanceId: instance.instanceId,
+                    usedPercent,
+                    resetsAt: resetAt,
+                  }),
+                ),
+              } as unknown as ProviderInstance["snapshot"],
+            })),
+          ),
+          listUnavailable: Effect.succeed([]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.never,
+        }),
+      );
+      return { threadId, source, queued, now, switchProfile };
+    });
+
+  it.effect(
+    "continues a usage-limited run on another profile and moves its pinned queue there",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, source, queued, switchProfile } = yield* seedLimitedThread({
+          name: "switch",
+          stopped: false,
         });
-        const text = profileSwitchPrompt({ from: "codex", to: "codex_alternate" });
-        yield* orchestrator.dispatch(
-          profileSwitchCommand({
-            threadId,
-            runId: source.id,
-            modelSelection: { ...modelSelection, instanceId: alternateInstanceId },
-            continuation: mode === "prompt" ? { text } : { resend: true },
-          }),
-        );
-        yield* orchestrator.dispatch({
-          type: "queue.resume",
-          commandId: CommandId.make(`profile-switch:queue-resume:${mode}`),
-          threadId,
-        });
+        assert.isTrue(yield* switchProfile);
         const after = yield* orchestrator.getThreadProjection(threadId);
         const continued = after.runs.find(
           (run) => run.id !== source.id && run.id !== queued.id && run.status !== "queued",
         );
         assert.equal(continued?.providerInstanceId, alternateInstanceId);
-        assert.equal(continued?.status, "starting");
+        assert.equal(continued?.manualContinuationOfRunId, source.id);
         assert.equal(after.thread.modelSelection.instanceId, alternateInstanceId);
+        const retargeted = after.runs.find((run) => run.id === queued.id);
+        assert.equal(retargeted?.status, "queued");
+        assert.equal(retargeted?.modelSelection.instanceId, alternateInstanceId);
         assert.equal(
-          after.messages.find((message) => message.id === continued?.userMessageId)?.text,
-          mode === "prompt" ? text : "",
+          after.messages.find((message) => message.id === queued.userMessageId)?.text,
+          "Follow up.",
         );
-        assert.equal(
-          continued?.manualContinuationOfRunId,
-          mode === "prompt" ? undefined : source.id,
-        );
-        assert.isFalse(after.runs.find((run) => run.id === queued.id)?.queueHeld === true);
       }),
+  );
+
+  it.effect("keeps the text of a server continuation that carries its own prompt", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, source } = yield* seedLimitedThread({ name: "prompt", stopped: false });
+      const text = profileSwitchPrompt({ from: "codex", to: "codex_alternate" });
+      yield* orchestrator.dispatch(
+        profileSwitchCommand({
+          threadId,
+          runId: source.id,
+          modelSelection: { ...modelSelection, instanceId: alternateInstanceId },
+          text,
+        }),
+      );
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const message = after.messages.find(
+        (candidate) => candidate.id === `limit-switch:${threadId}:${source.id}`,
+      );
+      assert.equal(message?.text, text);
+      assert.isUndefined(message?.notification);
+    }),
+  );
+
+  it.effect("arms the usual recovery when a Stop reached the run before its limit", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, now, switchProfile } = yield* seedLimitedThread({
+        name: "stopped",
+        stopped: true,
+      });
+      assert.equal((yield* Effect.exit(switchProfile))._tag, "Failure");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+      const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      )!;
+      const arm = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now));
+      assert.equal(arm?.type, "thread.metadata.update");
+      if (arm?.type !== "thread.metadata.update" || arm.limitRecovery == null) return;
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId: arm.threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      const armed = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(armed.thread.limitRecovery?.autoResume, false);
+    }),
   );
 });
 
