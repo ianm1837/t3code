@@ -20,6 +20,7 @@ import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
 import { WorkflowForge, unavailable as unavailableForge } from "../workflows/WorkflowForge.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import { profileSwitchCommand, profileSwitchPrompt } from "./UsageLimitProfileSwitch.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -5244,6 +5245,137 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         if (scenario === "resume") {
           assert.equal(after.runs.at(-1)?.status, "starting");
         }
+      }),
+  );
+
+  it.effect.each(["prompt", "resend"] as const)(
+    "continues a usage-limited run on another profile with a %s and releases its held queue",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`profile-switch:${mode}`);
+        const projectId = ProjectId.make(`profile-switch:project:${mode}`);
+        const now = yield* DateTime.now;
+        yield* seedProject({
+          projectId,
+          title: "Profile switch project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(now),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`profile-switch:create:${mode}`),
+          threadId,
+          projectId,
+          title: "Limited thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        for (const [suffix, dispatchMode] of [
+          ["start", { type: "defer_start" }],
+          ["queue", { type: "queue_after_active" }],
+        ] as const) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`profile-switch:${suffix}:${mode}`),
+            threadId,
+            messageId: MessageId.make(`profile-switch:${suffix}:${mode}`),
+            text: suffix === "start" ? "Start work." : "Follow up.",
+            attachments: [],
+            dispatchMode,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const [source, queued] = (yield* orchestrator.getThreadProjection(threadId)).runs as [
+          OrchestrationV2Run,
+          OrchestrationV2Run,
+        ];
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`profile-switch:hold:${mode}`),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...queued, queueHeld: true },
+            },
+            {
+              id: EventId.make(`profile-switch:failed:${mode}`),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...source, status: "failed", completedAt: now },
+            },
+            {
+              id: EventId.make(`profile-switch:error:${mode}`),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`profile-switch:error:${mode}`),
+                type: "error",
+                threadId,
+                runId: source.id,
+                nodeId: source.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 3 })),
+                },
+              },
+            },
+          ],
+        });
+        const text = profileSwitchPrompt({ from: "codex", to: "codex_alternate" });
+        yield* orchestrator.dispatch(
+          profileSwitchCommand({
+            threadId,
+            runId: source.id,
+            modelSelection: { ...modelSelection, instanceId: alternateInstanceId },
+            continuation: mode === "prompt" ? { text } : { resend: true },
+          }),
+        );
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`profile-switch:queue-resume:${mode}`),
+          threadId,
+        });
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const continued = after.runs.find(
+          (run) => run.id !== source.id && run.id !== queued.id && run.status !== "queued",
+        );
+        assert.equal(continued?.providerInstanceId, alternateInstanceId);
+        assert.equal(continued?.status, "starting");
+        assert.equal(after.thread.modelSelection.instanceId, alternateInstanceId);
+        assert.equal(
+          after.messages.find((message) => message.id === continued?.userMessageId)?.text,
+          mode === "prompt" ? text : "",
+        );
+        assert.equal(
+          continued?.manualContinuationOfRunId,
+          mode === "prompt" ? undefined : source.id,
+        );
+        assert.isFalse(after.runs.find((run) => run.id === queued.id)?.queueHeld === true);
       }),
   );
 });
