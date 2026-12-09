@@ -10,6 +10,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { switchProfileAfterUsageLimit } from "./UsageLimitProfileSwitch.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -57,6 +58,23 @@ const makeSweep = Effect.gen(function* () {
       acted = true;
       yield* Effect.gen(function* () {
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
+          const switched =
+            preferences.autoResumeLimitedThreads &&
+            Date.parse(command.limitRecovery.resetAt) > nowMs &&
+            (yield* switchProfileAfterUsageLimit({
+              threadId: thread.id,
+              runId: command.limitRecovery.runId,
+              settings: preferences,
+              now: nowMs,
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("orchestration-v2.limit-recovery.profile-switch-failed", {
+                  threadId: thread.id,
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            ));
+          if (switched) return;
           yield* orchestrator.autoArmLimitRecovery({
             commandId: command.commandId,
             threadId: command.threadId,
