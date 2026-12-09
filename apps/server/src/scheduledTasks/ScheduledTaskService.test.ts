@@ -6,12 +6,14 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
   SecretRef,
+  type ServerProvider,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -1489,6 +1491,101 @@ it.effect.each([
         assert.equal(stored?.nextRunAt === null, !move.enabled);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const usageProfile = ({
+  id,
+  usedPercent,
+  model,
+}: {
+  id: string;
+  usedPercent: number;
+  model: string;
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(id),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated", email: `${id}@example.com` },
+  checkedAt: "2026-12-08T11:00:00.000Z",
+  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  usageLimits: {
+    checkedAt: "2026-12-08T11:00:00.000Z",
+    windows: [
+      {
+        id: "five_hour",
+        kind: "session",
+        label: "Session",
+        usedPercent,
+        resetsAt: "2026-12-08T15:00:00.000Z",
+      },
+    ],
+  },
+});
+
+const usageSnapshots = (providers: ReadonlyArray<ServerProvider>) =>
+  providers.map((snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never);
+
+it.effect("starts a run on another profile while the pinned one is out of usage", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-opus-5-5",
+    };
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      settings: {
+        providerInstances: {
+          [ProviderInstanceId.make("personal")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+          },
+        },
+      },
+      providerInstances: {
+        listInstances: Effect.succeed(
+          usageSnapshots([
+            usageProfile({ id: "claudeAgent", usedPercent: 100, model: modelSelection.model }),
+            usageProfile({ id: "personal", usedPercent: 30, model: modelSelection.model }),
+          ]),
+        ),
+      },
+      decorateLaunch: (real) => ({
+        ...real,
+        launch: (input) =>
+          Ref.update(launched, (ids) => [...ids, input.modelSelection.instanceId]).pipe(
+            Effect.as(makeStubLaunchResult(ThreadId.make("thread:switched"), input)),
+          ),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:pinned-limited");
+      yield* service.upsert({
+        id,
+        title: "Nightly triage",
+        prompt: "Triage new issues",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("project:test"),
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+      } as const);
+      const { task } = yield* service.runNow({ id });
+
+      assert.deepEqual(yield* Ref.get(launched), ["personal"]);
+      assert.equal(task.modelSelection.instanceId, "claudeAgent");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("refuses saving an enabled task above the policy ceiling", () =>

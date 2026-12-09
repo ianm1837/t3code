@@ -45,6 +45,7 @@ import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunn
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
+import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../src/scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../src/scheduling/Scheduler.ts";
@@ -75,6 +76,10 @@ export interface ScheduledTaskDepsOptions {
   /** Supply an existing `SqlClient` to share one SQLite database across service restarts. */
   readonly sql?: SqlClient.SqlClient;
   readonly policy?: Parameters<typeof ManagedPolicy.layerTest>[0];
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly providerInstances?: Partial<
+    ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]
+  >;
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   readonly scheduler?: Scheduler.Scheduler["Service"];
   readonly processRunner?: ProcessRunner.ProcessRunner["Service"];
@@ -103,7 +108,11 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   const layerConfig = ServerConfig.layerTest("/repo", {
     prefix: "t3-sched-test-",
   }).pipe(Layer.provide(layerNode));
-  const layerServerSettings = ServerSettings.layerTest();
+  const layerServerSettings = ServerSettings.layerTest(options.settings);
+  const layerProviderInstances =
+    options.providerInstances === undefined
+      ? ProviderInstanceRegistry.layerEmpty
+      : Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(options.providerInstances);
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(layerNode));
   const layerGit = GitVcsDriver.layer.pipe(
@@ -391,6 +400,8 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
     layerSecretRequests,
     layerSecretStore,
     layerProjectService,
+    layerServerSettings,
+    layerProviderInstances,
   ).pipe(
     Layer.provideMerge(layerOrchestrator),
     Layer.provideMerge(layerManagedPolicy),
