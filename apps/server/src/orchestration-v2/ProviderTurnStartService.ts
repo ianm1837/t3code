@@ -1338,6 +1338,7 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      const nativeResume = manualResume && unsentResumeMessage === undefined && message.text === "";
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -3281,12 +3282,7 @@ export const layer: Layer.Layer<
         turnContext !== "" ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
-      if (
-        manualResume &&
-        unsentResumeMessage === undefined &&
-        session.resumeTurn === undefined &&
-        !carriesPendingContext
-      ) {
+      if (nativeResume && session.resumeTurn === undefined && !carriesPendingContext) {
         yield* settleStartFailure({
           signal: "resume-unsupported",
           title: "Native resume is unavailable",
@@ -3909,7 +3905,7 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume: nativeResume,
         nativeThreadHasTurns:
           acceptedAttempts.some(
             (source) =>
