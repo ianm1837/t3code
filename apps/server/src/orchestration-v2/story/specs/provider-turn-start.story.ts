@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { Provider, Story, Thread } from "../Story.ts";
+import { type CommandBuilder, projectionOf } from "../ThreadCommands.ts";
 
 describe("Spec: Provider turn startup", () => {
   const story = Story.make({
@@ -35,6 +36,42 @@ describe("Spec: Provider turn startup", () => {
               Story.emit(Provider.turnRunning(thread)),
             ]
           : Story.turnStarts(thread, /Original request$/),
+        Story.runs(thread, ["interrupted", "running"]),
+      );
+    },
+  );
+
+  it.effect.each([true, false])(
+    "prompts a manual continuation that carries text instead of resuming natively (native acceptance = %s)",
+    (accepted) => {
+      const thread = Thread.ref("prompted-continuation");
+      const continueWithText: CommandBuilder = {
+        _tag: "CommandBuilder",
+        label: "resume last interrupted run with new text",
+        threadId: thread,
+        build: Effect.fn("Story.continueWithText")(function* (ctx, tid) {
+          const { runs } = yield* projectionOf(ctx.orchestrator, tid);
+          return {
+            type: "message.dispatch",
+            commandId: ctx.nextCommandId("continue"),
+            threadId: tid,
+            messageId: ctx.nextMessageId("continue"),
+            text: "New instruction",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            manualContinuationOfRunId: runs.findLast((run) => run.status === "interrupted")!.id,
+            createdBy: "agent",
+            creationSource: "server",
+          };
+        }),
+      };
+      return story(
+        Story.runningTurn(thread, "Original request"),
+        Story.emit(Provider.turnInterrupted(thread, accepted ? {} : { promptDropped: true })),
+        Story.runs(thread, ["interrupted"]),
+
+        Story.when(continueWithText),
+        Story.turnStarts(thread, accepted ? "New instruction" : /Original request$/),
         Story.runs(thread, ["interrupted", "running"]),
       );
     },
