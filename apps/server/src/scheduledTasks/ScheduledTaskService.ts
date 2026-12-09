@@ -69,6 +69,9 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { selectionWithUsageLeft } from "../orchestration-v2/UsageLimitProfileSwitch.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   OrchestratorDispatchError,
   OrchestratorThreadMovedError,
@@ -594,6 +597,8 @@ export const layer = Layer.effect(
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -609,6 +614,24 @@ export const layer = Layer.effect(
           .pipe(Effect.orElseSucceed(() => strategy));
         return resolved.type === "root" ? resolved : strategy;
       },
+    );
+    const startingSelection = Effect.fn("ScheduledTaskService.startingSelection")(
+      function* (task: ScheduledTask) {
+        const providers = yield* providerInstances.listInstances.pipe(
+          Effect.flatMap((instances) =>
+            Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
+          ),
+        );
+        const settings = yield* serverSettings.getSettings;
+        return selectionWithUsageLeft({
+          selection: task.modelSelection,
+          providers,
+          settings,
+          projectId: task.projectId,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+      },
+      (effect, task) => effect.pipe(Effect.orElseSucceed(() => task.modelSelection)),
     );
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
@@ -1740,14 +1763,17 @@ export const layer = Layer.effect(
         const dispatch =
           boundThreadId === null
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
+                Effect.all([
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
+                  startingSelection(active),
+                ]).pipe(
+                  Effect.flatMap(([workspaceStrategy, modelSelection]) =>
                     threadLaunch.launch({
                       commandId,
                       projectId: active.projectId,
                       title: active.title,
                       titleRenamed: true,
-                      modelSelection: active.modelSelection,
+                      modelSelection,
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,
