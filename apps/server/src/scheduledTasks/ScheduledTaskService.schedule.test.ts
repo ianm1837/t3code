@@ -512,6 +512,7 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Scheduler.layer,
+      providerSnapshotsTest,
       ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) =>
