@@ -1231,6 +1231,7 @@ it.effect("a task paused while the scheduler checks for a queued run does not st
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          providerSnapshotsTest,
           ManagedPolicy.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
