@@ -475,6 +475,7 @@ const makeRelaySink = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
+  const httpClient = yield* HttpClient.HttpClient;
 
   const readSecretString = (name: string) =>
     secrets
@@ -517,7 +518,7 @@ const makeRelaySink = Effect.gen(function* () {
     HttpApiClient.make(RelayApi, {
       baseUrl: relayConfig.url,
       transformClient: relayEnvironmentClient(relayConfig.environmentCredential),
-    });
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
 
   let cachedRelayClient:
     | {
