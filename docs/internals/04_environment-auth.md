@@ -144,14 +144,19 @@ model.
   the headers only when the loopback connection belongs to the proxy's OS user (root by default),
   read from `/proc/net/tcp`, so any other platform or an unreadable owner refuses; no Cloudflare
   mark is present; `X-Forwarded-For` is one tailnet address that is not this machine's own (the
-  server calling its own `ts.net` name); the decoded login is allowlisted; and the `Origin` is
-  absent, this server, the desktop app, or a configured origin. The Origin check matters because
-  the API's wildcard CORS would otherwise let any page a tailnet user opens sign in. Managed
-  policy without remote clients refuses it and revokes its sessions at startup. Every untagged
-  device signed in as an allowlisted login gets in, agents running on those devices included.
-  Revoking a tailnet session does not keep the device out, because it signs in again; remove the
-  device from the tailnet, or take the login off the allowlist, which ends its sessions at the
-  next start.
+  server calling its own `ts.net` name); the decoded login is allowlisted; the `Origin` is
+  absent, this server, the desktop app, or a configured origin; and `tailscale serve status`
+  shows no TCP forward to the server's port. tailscaled opens raw TCP forwards (`--tcp`,
+  `--tls-terminated-tcp`, Funnel TCP) as the same user and passes the client's bytes through, so
+  they would carry forged headers; an unreadable Serve configuration refuses too. Header checks
+  run before the `/proc`, address and Serve reads, so refused requests stay cheap. The Origin
+  check matters because the API's wildcard CORS would otherwise let any page a tailnet user opens
+  sign in. Managed policy without remote clients refuses it and revokes its sessions at startup.
+  Every untagged device signed in as an allowlisted login gets in, agents running on those devices
+  included. Revoking a tailnet session does not keep the device out, because it signs in again;
+  take the login off the allowlist, which ends its sessions at the next start. Renewal does not
+  check Tailscale again, so removing a device from the tailnet keeps it out only while the server
+  is reachable through Serve alone.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

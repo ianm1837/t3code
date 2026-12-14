@@ -74,7 +74,9 @@ Turn it on with environment variables on the host's server, then restart it:
 
 Apps you build yourself can also add these hosts on their own: set `VITE_T3_TAILNET_SERVERS` (web and desktop) or `EXPO_PUBLIC_T3_TAILNET_SERVERS` (mobile) to the hosts' `https://….ts.net` addresses, separated by commas, when building. Each listed host is added to **Settings → Environments** the first time the app runs. A host you remove there stays removed on that device.
 
-Revoking a Tailscale sign-in in **Settings → Sharing & access** does not keep the device out, because it signs in again. To remove a device's access, remove it from your tailnet, or take its login out of `T3CODE_TAILNET_SIGN_IN` and restart the server, which ends that login's sessions.
+Revoking a Tailscale sign-in in **Settings → Sharing & access** does not keep the device out, because it signs in again. To remove a login's access, take it out of `T3CODE_TAILNET_SIGN_IN` and restart the server, which ends that login's sessions. Removing a device from your tailnet also keeps it out, as long as the host is only reachable through Tailscale HTTPS: a device that can still reach the host another way, such as over your local network, keeps renewing the session it has.
+
+Tailscale sign-in stays off while a `tailscale serve --tcp`, `--tls-terminated-tcp` or Funnel TCP forward points at the server's port.
 
 ### Balance new threads across machines
 
