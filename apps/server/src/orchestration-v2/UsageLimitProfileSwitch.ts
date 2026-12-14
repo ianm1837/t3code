@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 export function profileSwitchPrompt({ from, to }: { from: string; to: string }) {
@@ -197,10 +198,17 @@ export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.s
   now: number;
 }) {
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const switched = yield* threads.getMessagesById(threadId, [
-    profileSwitchMessageId({ threadId, runId }),
-  ]);
-  if (switched.size > 0) return true;
+  const switchMessageId = profileSwitchMessageId({ threadId, runId });
+  const switched = (yield* threads.getMessagesById(threadId, [switchMessageId])).get(
+    switchMessageId,
+  );
+  if (switched !== undefined) {
+    if (switched.runId == null) return false;
+    const {
+      runs: [continuation],
+    } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [switched.runId] });
+    return continuation !== undefined && !cancelledBeforeStart(continuation);
+  }
   if (!(Date.parse(resetAt) - now >= MIN_RESET_WAIT_MS)) return false;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const records = yield* threads.getThreadRecords(threadId, ["runs", "attempts", "providerTurns"]);

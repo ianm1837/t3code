@@ -6047,10 +6047,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     name,
     stopped,
     scheduledTaskId,
+    freshContext = scheduledTaskId !== undefined,
   }: {
     name: string;
     stopped: boolean;
     scheduledTaskId?: ScheduledTaskId;
+    freshContext?: boolean;
   }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -6097,9 +6099,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           text: suffix === "start" ? "Start work." : "Follow up.",
           attachments: [],
           modelSelection,
-          ...(suffix === "start" && scheduledTaskId !== undefined
-            ? { scheduledTaskId, freshContext: true }
-            : {}),
+          ...(suffix === "start" && scheduledTaskId !== undefined ? { scheduledTaskId } : {}),
+          ...(suffix === "start" && freshContext ? { freshContext } : {}),
           dispatchMode,
           createdBy: "user",
           creationSource: "web",
@@ -6273,6 +6274,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         const scheduledTaskId = ScheduledTaskId.make("task:profile-switch");
         const { threadId, source, queued, now, resetAt, switchRun, switchProfile } =
           yield* seedLimitedThread({ name: "scheduled", stopped: false, scheduledTaskId });
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make("profile-switch:snooze:scheduled"),
+          threadId,
+          snoozedUntil: "2099-07-25T09:00:00.000Z",
+        });
         assert.isTrue(yield* switchProfile);
         assert.isTrue(yield* switchProfile);
         const after = yield* orchestrator.getThreadProjection(threadId);
@@ -6287,6 +6294,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         );
         assert.equal(message?.text, "Start work.");
         assert.equal(message?.scheduledTaskId, scheduledTaskId);
+        assert.isNull(after.thread.snoozedUntil);
 
         yield* events.write({
           events: [
@@ -6400,6 +6408,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         scheduledTaskId: ScheduledTaskId.make("task:profile-switch-resume"),
       });
       yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("profile-switch:snooze:scheduled-resume"),
+        threadId,
+        snoozedUntil: "2099-07-25T09:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make("profile-switch:resume:scheduled-resume"),
         threadId,
@@ -6419,6 +6433,61 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       );
       assert.equal(message?.text, "Start work.");
       assert.isUndefined(message?.notification);
+      assert.isNull(after.thread.snoozedUntil);
+    }),
+  );
+
+  it.effect.each([
+    { name: "continue-mode", scheduled: true, freshContext: false },
+    { name: "clear", scheduled: false, freshContext: true },
+  ])("keeps the profile switch of a $name run in its own conversation", (control) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, source, switchProfile } = yield* seedLimitedThread({
+        name: `control-${control.name}`,
+        stopped: false,
+        ...(control.scheduled
+          ? { scheduledTaskId: ScheduledTaskId.make(`task:control-${control.name}`) }
+          : {}),
+        freshContext: control.freshContext,
+      });
+      assert.isTrue(yield* switchProfile);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const continued = after.runs.find((run) => run.manualContinuationOfRunId === source.id);
+      assert.equal(continued?.providerInstanceId, alternateInstanceId);
+      assert.isUndefined(continued?.freshContext);
+      const message = after.messages.find(
+        (candidate) => candidate.id === `limit-switch:${threadId}:${source.id}`,
+      );
+      assert.notEqual(message?.text, "Start work.");
+      assert.isUndefined(message?.scheduledTaskId);
+    }),
+  );
+
+  it.effect("arms recovery once its profile switch was cancelled before it started", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const { threadId, source, now, switchProfile } = yield* seedLimitedThread({
+        name: "switch-cancelled",
+        stopped: false,
+      });
+      assert.isTrue(yield* switchProfile);
+      const continued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.manualContinuationOfRunId === source.id,
+      )!;
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("profile-switch:cancelled:switch-cancelled"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...continued, status: "cancelled", startedAt: null, completedAt: now },
+          },
+        ],
+      });
+      assert.isFalse(yield* switchProfile);
     }),
   );
 
