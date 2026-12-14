@@ -186,6 +186,7 @@ const layerConnection = layerClientState.pipe(
       pingInterval: "10 seconds",
       // The default 15 s leaves a ping 5 s for its reply, too short on a weak mobile signal.
       pingTimeout: "20 seconds",
+      tailnetServers: (process.env.EXPO_PUBLIC_T3_TAILNET_SERVERS ?? "").split(","),
       onInitialConfig: () => markStartupPhase("Initial server config decoded"),
     }),
   ),
