@@ -12,6 +12,11 @@ import type {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import {
+  PROC_NET_TCP_TABLES,
+  procNetTcpConnectionOwner,
+  type TcpConnectionEnd,
+} from "@t3tools/shared/procNetTcp";
 import type { NonEmptyReadonlyArray } from "effect/Array";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -189,57 +194,16 @@ const dialDestination = Effect.fn("LoopbackTunnel.dialDestination")(function* (
   };
 });
 
-const TCP_TABLES = ["/proc/net/tcp", "/proc/net/tcp6"];
-
-// Rows read `sl local_address rem_address st queues timer retransmits uid ...`, with addresses
-// as HEXIP:HEXPORT and IPv4 bytes in little-endian order; tcp6 holds IPv4 as ::ffff:a.b.c.d.
-const procAddresses = (ip: string, port: number) => {
-  const octets = ip
-    .replace(/^::ffff:/i, "")
-    .split(".")
-    .map(Number);
-  const v4 = octets
-    .reverse()
-    .map((octet) => octet.toString(16).padStart(2, "0"))
-    .join("")
-    .toUpperCase();
-  const hexPort = port.toString(16).padStart(4, "0").toUpperCase();
-  return [`${v4}:${hexPort}`, `0000000000000000FFFF0000${v4}:${hexPort}`];
-};
-
-/** The owner of the row whose local end is the client and remote end is the listener. */
-const connectionOwner = (
-  tables: ReadonlyArray<string>,
-  client: { readonly address: string; readonly port: number },
-  listener: { readonly address: string; readonly port: number },
-) => {
-  const clientEnds = procAddresses(client.address, client.port);
-  const listenerEnds = procAddresses(listener.address, listener.port);
-  for (const line of tables.flatMap((table) => table.split("\n").slice(1))) {
-    const [, local, remote, , , , , uid] = line.trim().split(/\s+/);
-    if (
-      local !== undefined &&
-      remote !== undefined &&
-      clientEnds.includes(local.toUpperCase()) &&
-      listenerEnds.includes(remote.toUpperCase())
-    ) {
-      return Number(uid);
-    }
-  }
-  return undefined;
-};
-
-interface ConnectionEnd {
-  readonly address: string;
-  readonly port: number;
-}
-
 /**
  * The owner of the client's socket in `lsof -F un`, which prints a process as `p<pid>` and
  * `u<uid>`, then each of its sockets as `n<local>-><remote>`. Without root it lists this user's
  * processes only, so another user's client has no row.
  */
-const lsofConnectionOwner = (output: string, client: ConnectionEnd, listener: ConnectionEnd) => {
+const lsofConnectionOwner = (
+  output: string,
+  client: TcpConnectionEnd,
+  listener: TcpConnectionEnd,
+) => {
   const socket = `n${client.address}:${client.port}->${listener.address}:${listener.port}`;
   let owner: number | undefined;
   for (const line of output.split("\n").map((line) => line.trim())) {
@@ -386,19 +350,19 @@ const make = Effect.gen(function* () {
     );
 
   const isOwnLinuxConnection = Effect.fn("LoopbackTunnel.isOwnLinuxConnection")(function* (
-    client: ConnectionEnd,
-    listener: ConnectionEnd,
+    client: TcpConnectionEnd,
+    listener: TcpConnectionEnd,
   ) {
-    const tables = yield* Effect.forEach(TCP_TABLES, (path) =>
+    const tables = yield* Effect.forEach(PROC_NET_TCP_TABLES, (path) =>
       fileSystem.readFileString(path).pipe(Effect.orElseSucceed(() => "")),
     );
-    const owner = connectionOwner(tables, client, listener);
+    const owner = procNetTcpConnectionOwner({ tables, client, listener });
     return owner !== undefined && owner === userId;
   });
 
   const isOwnMacConnection = Effect.fn("LoopbackTunnel.isOwnMacConnection")(function* (
-    client: ConnectionEnd,
-    listener: ConnectionEnd,
+    client: TcpConnectionEnd,
+    listener: TcpConnectionEnd,
   ) {
     const sockets = yield* commandOutput("/usr/sbin/lsof", [
       "-nP",
