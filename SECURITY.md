@@ -27,6 +27,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Anyone who reaches the port                                                                      | Network                                                                  | Read the environment descriptor, pair with a valid one-time credential, run OAuth flows. Nothing else.                                                                                                                   |
 | Full-scope client (desktop, paired browser or phone, `t3 auth session issue`, T3 Connect device) | Pairing, token exchange, Connect mint                                    | Everything the server's OS user can do. This is the default grant.                                                                                                                                                       |
+| Tailnet device (subject `tailnet:<login>`)                                                       | Tailscale Serve identity of a login in `T3CODE_TAILNET_SIGN_IN`          | Same as a full-scope client. Revoking its session does not keep it out; remove it from the tailnet or the allowlist. A process running as the proxy's OS user (root by default) on the host counts as the proxy.         |
 | Narrow client                                                                                    | Pairing link with explicit scopes                                        | Only the RPCs and routes its scopes allow. Can never widen its own grant.                                                                                                                                                |
 | MCP client (outside agent, subject `mcp-client`)                                                 | OAuth on `/mcp`                                                          | Only `/mcp`, within a read-only grant or a runtime-mode ceiling. Every other route rejects it.                                                                                                                           |
 | Linked environment (peer link)                                                                   | OAuth client `t3code-peer-link`                                          | Work it starts carries its `linkOrigin` and never exceeds the access it was paired with. A thread moved here arrives the same way; only a user of this environment can adopt it, which lifts that limit for that thread. |
@@ -90,7 +91,9 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
   advertising a non-loopback HTTP address. The iOS app allows arbitrary loads so
   it can reach these addresses.
 - `access-control-allow-origin: *` on the environment API. Auth is a bearer
-  header, so the wildcard grants nothing a caller without a token lacks.
+  header, so the wildcard grants nothing a caller without a token lacks. Tailscale
+  sign-in is the one route that needs no token, so it refuses any `Origin` but
+  this server, the desktop app, and configured origins.
 - Rendered Markdown loads remote images and media from the host its author
   names, so that host learns the reader's network address and when the content
   was shown. A page in a preview tab can likewise start a download, as it can
@@ -133,7 +136,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 
 ## Where enforcement lives
 
-- Session issuance, pairing, token exchange: [`auth/http.ts`](apps/server/src/auth/http.ts), [`auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`auth/dpop.ts`](apps/server/src/auth/dpop.ts)
+- Session issuance, pairing, token exchange: [`auth/http.ts`](apps/server/src/auth/http.ts), [`auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`auth/dpop.ts`](apps/server/src/auth/dpop.ts), [`auth/TailnetSignIn.ts`](apps/server/src/auth/TailnetSignIn.ts)
 - Per-RPC scopes: [`auth/RpcAuthorization.ts`](apps/server/src/auth/RpcAuthorization.ts). It also enforces the scopes [`clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts) declares for client UI.
 - MCP: [`auth/McpOAuth.ts`](apps/server/src/auth/McpOAuth.ts), [`mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)
 - Guest links: [`guest/GuestShareService.ts`](apps/server/src/guest/GuestShareService.ts)

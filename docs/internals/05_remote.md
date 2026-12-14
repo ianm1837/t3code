@@ -70,7 +70,10 @@ through `/api/preview/tunnel` on the environment's own origin:
 
 ## Access and process ownership are separate
 
-- Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.
+- Tailscale supplies an endpoint for normal pairing. With
+  [Tailscale sign-in](./04_environment-auth.md#non-standard-principals) on, the environment also
+  accepts the login Tailscale Serve vouches for; deciding who gets a session stays with the
+  environment.
 - [SSH cleanup](../../packages/ssh/src/tunnel.ts) stops a remote server only if the launcher started
   it; a server discovered already running must survive client disconnect.
 - Remote servers outlive client releases. Clients negotiate features via advertised capabilities

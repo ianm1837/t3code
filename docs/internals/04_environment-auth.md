@@ -22,9 +22,9 @@ model.
   credential; access listings expose metadata only.
 - **DPoP binding.** Browser cookies, bearer tokens, and DPoP tokens share the scoped session model.
   DPoP binds tokens to a client proof key; an invalid proof must fail rather than fall back to
-  bearer auth. Plain paired DPoP sessions renew in place so live sockets and Sharing & access rows
-  stay stable; T3 Connect, CLI, and desktop sessions never self-renew so revoking/unlinking cuts
-  them off.
+  bearer auth. Plain paired and Tailscale sign-in DPoP sessions renew in place so live sockets
+  and Sharing & access rows stay stable; T3 Connect, CLI, and desktop sessions never self-renew so
+  revoking/unlinking cuts them off.
 - **WebSocket tickets and per-RPC authorization.** Bearer and DPoP clients mint short-lived tickets
   over authenticated HTTP so long-lived tokens never appear in socket URLs. DPoP RPC tickets stay
   proof-key bound at upgrade. A successful handshake grants no extra authority: every RPC declares
@@ -128,6 +128,19 @@ model.
   there is and is taken as the person's answer.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
+- **Tailscale sign-in trusts Tailscale Serve's identity headers, not the network.** It is off
+  unless `T3CODE_TAILNET_SIGN_IN` lists logins, and its sessions (subject `tailnet:<login>`) get
+  the administrative grant. [`TailnetSignIn`](../../apps/server/src/auth/TailnetSignIn.ts) accepts
+  the headers only when the loopback connection belongs to the proxy's OS user (root by default),
+  read from `/proc/net/tcp`, so any other platform or an unreadable owner refuses; no Cloudflare
+  mark is present; `X-Forwarded-For` is one tailnet address that is not this machine's own (the
+  server calling its own `ts.net` name); the decoded login is allowlisted; and the `Origin` is
+  absent, this server, the desktop app, or a configured origin. The Origin check matters because
+  the API's wildcard CORS would otherwise let any page a tailnet user opens sign in. Managed
+  policy without remote clients refuses it and revokes its sessions at startup. Every untagged
+  device signed in as an allowlisted login gets in, agents running on those devices included.
+  Revoking a tailnet session does not keep the device out, because it signs in again; remove the
+  device from the tailnet or the login from the allowlist instead.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
