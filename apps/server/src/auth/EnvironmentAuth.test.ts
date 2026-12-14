@@ -450,7 +450,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
-    it.effect("signs a tailnet device in with one renewable DPoP session per key", () =>
+    it.effect("keeps each tailnet sign-in's renewable DPoP session, even for one key", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const sessions = yield* SessionStore.SessionStore;
@@ -481,18 +481,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         );
         const second = yield* signIn(["orchestration:read"]);
         expect(second.scope).toBe("orchestration:read");
-        const [only] = yield* tailnetSessions();
-        expect(yield* tailnetSessions()).toHaveLength(1);
-        expect(only?.client.ipAddress).toBe("100.100.1.2");
-        expect(only?.sessionId).toBe((yield* sessions.verify(second.access_token)).sessionId);
+        const listed = yield* tailnetSessions();
+        expect(listed).toHaveLength(2);
+        expect(listed.every((session) => session.client.ipAddress === "100.100.1.2")).toBe(true);
+        const firstSession = yield* sessions.verify(first.access_token);
+        const secondSession = yield* sessions.verify(second.access_token);
+        expect(firstSession.sessionId).not.toBe(secondSession.sessionId);
 
         yield* TestClock.adjust("2 hours");
-        const renewed = yield* serverAuth.renewAccessToken(
-          second.access_token,
-          key.thumbprint,
-          Effect.void,
-        );
-        expect((yield* sessions.verify(renewed.access_token)).sessionId).toBe(only?.sessionId);
+        for (const [issued, session] of [
+          [first, firstSession],
+          [second, secondSession],
+        ] as const) {
+          const renewed = yield* serverAuth.renewAccessToken(
+            issued.access_token,
+            key.thumbprint,
+            Effect.void,
+          );
+          expect((yield* sessions.verify(renewed.access_token)).sessionId).toBe(session.sessionId);
+        }
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
