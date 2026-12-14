@@ -15,6 +15,11 @@
 - Disconnect preserves drafts, credentials and caches. Explicit removal clears them.
   Account changes must spare independent pairings. Only a listing authenticated as the
   current account may drop absent Connect routes. Preserve explicit removals across refresh.
+- The [connection layer](../../packages/client-runtime/src/connection/layer.ts) saves each server in the build's Tailscale sign-in list, unless the
+  device removed it. A route saved that way (`pairedOver: "tailnet"`) signs in again whenever its credential
+  is missing or the host refuses its renewal, a revoked session included: the host trusts the
+  tailnet identity, so honouring the revoke would only strand the device. A DPoP proof failure
+  still blocks it.
 - Exclude connecting or retrying `alwaysOn: false` machines from fleet waits when another host
   can connect. Keep explicit opens and blocked connections visible.
   Missing means always on for waits. Automatic downloads require explicit true.
