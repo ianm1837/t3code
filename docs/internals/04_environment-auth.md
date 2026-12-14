@@ -140,7 +140,8 @@ model.
   policy without remote clients refuses it and revokes its sessions at startup. Every untagged
   device signed in as an allowlisted login gets in, agents running on those devices included.
   Revoking a tailnet session does not keep the device out, because it signs in again; remove the
-  device from the tailnet or the login from the allowlist instead.
+  device from the tailnet, or take the login off the allowlist, which ends its sessions at the
+  next start.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather
