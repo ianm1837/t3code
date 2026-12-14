@@ -10,7 +10,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
-import { switchProfileAfterUsageLimit } from "./UsageLimitProfileSwitch.ts";
+import { scheduledFreshRestart, switchProfileAfterUsageLimit } from "./UsageLimitProfileSwitch.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -81,7 +81,15 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          const restart =
+            command.type === "message.dispatch" &&
+            command.usageLimitContinuationOfRunId !== undefined
+              ? yield* scheduledFreshRestart({
+                  threadId: thread.id,
+                  runId: command.usageLimitContinuationOfRunId,
+                })
+              : null;
+          yield* threads.dispatch(restart ?? command);
         }
       }).pipe(
         Effect.catchCause((cause) =>

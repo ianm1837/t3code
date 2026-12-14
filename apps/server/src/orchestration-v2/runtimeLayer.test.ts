@@ -24,6 +24,7 @@ import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import {
   profileSwitchCommand,
   profileSwitchPrompt,
+  scheduledFreshRestart,
   switchProfileAfterUsageLimit,
 } from "./UsageLimitProfileSwitch.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -6333,6 +6334,21 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         assert.lengthOf(
           (yield* orchestrator.getThreadProjection(threadId)).runs,
           after.runs.length,
+        );
+
+        const recovery = yield* scheduledFreshRestart({ threadId, runId: continued.id });
+        assert.isNotNull(recovery);
+        if (recovery === null) return;
+        yield* orchestrator.dispatch(recovery);
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        const resumed = recovered.runs.find(
+          (run) => run.manualContinuationOfRunId === continued.id,
+        );
+        assert.equal(resumed?.providerInstanceId, alternateInstanceId);
+        assert.isTrue(resumed !== undefined && isScheduledFreshRun(resumed, recovered.turnItems));
+        assert.equal(
+          recovered.messages.find((candidate) => candidate.id === resumed?.userMessageId)?.text,
+          "Start work.",
         );
       }),
   );
