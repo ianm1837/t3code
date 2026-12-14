@@ -3,7 +3,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -190,7 +190,28 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          const recovery = thread.limitRecovery;
+          yield* threads.dispatch(command).pipe(
+            Effect.catchTags({
+              OrchestratorCommandPreviouslyRejectedError: (rejected) =>
+                early ||
+                command.type !== "message.dispatch" ||
+                command.usageLimitContinuationOfRunId === undefined ||
+                recovery == null
+                  ? Effect.fail(rejected)
+                  : threads.dispatch({
+                      type: "thread.metadata.update",
+                      commandId: CommandId.make(`limit-disarm:${command.commandId}`),
+                      threadId: thread.id,
+                      limitRecovery: {
+                        runId: recovery.runId,
+                        resetAt: recovery.resetAt,
+                        autoResume: false,
+                        snooze: false,
+                      },
+                    }),
+            }),
+          );
           if (early) earlyTries.set(thread.id, tries + 1);
         }
       }).pipe(
