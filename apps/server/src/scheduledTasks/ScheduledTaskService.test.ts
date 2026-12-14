@@ -677,13 +677,15 @@ it.effect.each([
             getMessagesById: () =>
               Effect.succeed(
                 new Map(
-                  outcome.limit === "switched" ? [[switchMessageId, { id: switchMessageId }]] : [],
+                  outcome.limit === "switched"
+                    ? [[switchMessageId, { id: switchMessageId, runId: continued.id }]]
+                    : [],
                 ) as never,
               ),
-            getThreadRecords: () =>
+            getThreadRecords: (_threadId, _kinds, filter) =>
               Effect.succeed({
                 thread: { projectId, modelSelection, limitRecovery: null },
-                runs: [run],
+                runs: filter?.runIds?.some((id) => id === continued.id) ? [continued] : [run],
                 attempts: [],
                 providerTurns: [],
                 turnItems: [],
