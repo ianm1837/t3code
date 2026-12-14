@@ -64,6 +64,7 @@ const layerProvidedClientConnection = layerClientState.pipe(
       // and 15 s with no frame: within 25 s of the last frame (20 s at the 5 s default),
       // and a host stalled for 10 s can lose the socket (15 s at the default).
       pingInterval: "10 seconds",
+      tailnetServers: (process.env.EXPO_PUBLIC_T3_TAILNET_SERVERS ?? "").split(","),
     }),
   ),
   Layer.provideMerge(
