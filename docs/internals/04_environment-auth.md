@@ -62,7 +62,8 @@ login nor a socket handshake authorizes an RPC. Check each method in
   policy without remote clients refuses it and revokes its sessions at startup. Every untagged
   device signed in as an allowlisted login gets in, agents running on those devices included.
   Revoking a tailnet session does not keep the device out, because it signs in again; remove the
-  device from the tailnet or the login from the allowlist instead.
+  device from the tailnet, or take the login off the allowlist, which ends its sessions at the
+  next start.
 
 ### Desktop frontend selection
 

@@ -15,7 +15,9 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const layerServerConfig = (
-  overrides?: Partial<Pick<ServerConfig.ServerConfig["Service"], "desktopBootstrapToken">>,
+  overrides?: Partial<
+    Pick<ServerConfig.ServerConfig["Service"], "desktopBootstrapToken" | "tailnetSignIn">
+  >,
 ) =>
   Layer.effect(
     ServerConfig.ServerConfig,
@@ -126,6 +128,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const remaining = (yield* sessions.listActive()).map((session) => session.sessionId);
         assert.include(remaining, phone.sessionId);
         assert.notInclude(remaining, connect.sessionId);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("revokes tailnet sessions of logins taken off the allowlist on startup", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const alice = yield* sessions.issue({ subject: "tailnet:alice@example.com" });
+        const bob = yield* sessions.issue({ subject: "tailnet:bob@example.com" });
+
+        yield* EnvironmentAuth.make.pipe(
+          Effect.provide(
+            Layer.merge(
+              ManagedPolicy.layerTest(),
+              layerServerConfig({
+                tailnetSignIn: { logins: ["Alice@example.com"], origins: [], proxyUid: 0 },
+              }),
+            ),
+          ),
+        );
+
+        const remaining = (yield* sessions.listActive()).map((session) => session.sessionId);
+        assert.include(remaining, alice.sessionId);
+        assert.notInclude(remaining, bob.sessionId);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
