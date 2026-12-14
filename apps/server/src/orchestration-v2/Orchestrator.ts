@@ -102,6 +102,7 @@ import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
+  scheduledFreshRestart,
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
@@ -8299,6 +8300,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const continuedSource = projection.runs.find(
+      (run) =>
+        run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
+    );
+    const scheduledRestart =
+      continuedSource === undefined || command.freshContext === true
+        ? undefined
+        : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
+    if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
+
     // The service checked idleness before this command; a run or a delegated result that landed
     // since makes the thread busy, and that turn refreshes the cache anyway.
     if (
@@ -8800,6 +8811,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const plainResume =
       command.manualContinuationOfRunId !== undefined &&
+      scheduledRestart === undefined &&
       (command.createdBy === "user" || command.text === "");
     const notification = plainResume
       ? {

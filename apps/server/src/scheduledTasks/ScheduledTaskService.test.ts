@@ -581,6 +581,43 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const usageProfile = ({
+  id,
+  usedPercent,
+  model,
+}: {
+  id: string;
+  usedPercent: number;
+  model: string;
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(id),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated", email: `${id}@example.com` },
+  checkedAt: "2026-12-08T11:00:00.000Z",
+  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  usageLimits: {
+    checkedAt: "2026-12-08T11:00:00.000Z",
+    windows: [
+      {
+        id: "five_hour",
+        kind: "session",
+        label: "Session",
+        usedPercent,
+        resetsAt: "2026-12-08T15:00:00.000Z",
+      },
+    ],
+  },
+});
+
+const usageSnapshots = (providers: ReadonlyArray<ServerProvider>) =>
+  providers.map((snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never);
+
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 
@@ -589,6 +626,7 @@ it.effect.each([
   { status: "interrupted", error: "The run was stopped.", heldWarning: false },
   { status: "completed", error: null, heldWarning: true },
   { status: "failed", error: null, heldWarning: true, limit: "switched" },
+  { status: "failed", error: null, heldWarning: true, limit: "started" },
   { status: "failed", error: "Weekly usage limit reached", heldWarning: false, limit: "kept" },
 ] as const)("an accepted run that ends $status (held: $heldWarning) records it", (outcome) =>
   Effect.gen(function* () {
@@ -596,8 +634,10 @@ it.effect.each([
     const threadId = ThreadId.make("thread:quota");
     const ended = yield* Deferred.make<void>();
     const sent = yield* Ref.make("");
+    const dispatched = yield* Ref.make<ReadonlyArray<string>>([]);
     const run = {
       id: "run:2",
+      providerInstanceId: "codex",
       status: outcome.status,
       rootNodeId: "node:root",
       ordinal: 2,
@@ -610,9 +650,23 @@ it.effect.each([
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          ServerSettings.layerTest({ autoResumeLimitedThreads: true }),
+          ServerSettings.layerTest({
+            autoResumeLimitedThreads: true,
+            providerInstances: {
+              [ProviderInstanceId.make("personal")]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+              },
+            },
+          }),
           Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-            listInstances: Effect.succeed([]),
+            listInstances: Effect.succeed(
+              outcome.limit === "started"
+                ? usageSnapshots([
+                    usageProfile({ id: "codex", usedPercent: 100, model: "gpt-5.4" }),
+                    usageProfile({ id: "personal", usedPercent: 20, model: "gpt-5.4" }),
+                  ])
+                : [],
+            ),
           }),
           ManagedPolicy.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
@@ -634,6 +688,11 @@ it.effect.each([
                 providerTurns: [],
                 turnItems: [],
               } as never),
+            dispatch: (command) =>
+              Ref.update(dispatched, (all) => [
+                ...all,
+                `${command.commandId}@${"modelSelection" in command ? command.modelSelection?.instanceId : ""}`,
+              ]).pipe(Effect.as({} as never)),
             getProjectThreadRecords: (_thread, _kinds, filter) =>
               Effect.map(
                 Ref.get(sent),
@@ -720,6 +779,10 @@ it.effect.each([
       const recorded = Option.getOrUndefined(yield* Fiber.join(failed));
       assert.equal(recorded?.lastRunError, outcome.error);
       assert.equal(recorded?.runCount, 1);
+      assert.deepEqual(
+        yield* Ref.get(dispatched),
+        outcome.limit === "started" ? [`${switchMessageId}@personal`] : [],
+      );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -1034,31 +1097,6 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
   Effect.gen(function* () {
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
     const boundThreadId = ThreadId.make("thread:bound-limited");
-    const profile = ({ id, usedPercent }: { id: string; usedPercent: number }): ServerProvider => ({
-      instanceId: ProviderInstanceId.make(id),
-      driver: ProviderDriverKind.make("claudeAgent"),
-      enabled: true,
-      installed: true,
-      version: null,
-      status: "ready",
-      auth: { status: "authenticated", email: `${id}@example.com` },
-      checkedAt: "2026-12-08T11:00:00.000Z",
-      models: [{ slug: "claude-opus-5-5", name: "Opus", isCustom: false, capabilities: null }],
-      slashCommands: [],
-      skills: [],
-      usageLimits: {
-        checkedAt: "2026-12-08T11:00:00.000Z",
-        windows: [
-          {
-            id: "five_hour",
-            kind: "session",
-            label: "Session",
-            usedPercent,
-            resetsAt: "2026-12-08T15:00:00.000Z",
-          },
-        ],
-      },
-    });
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1072,12 +1110,10 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
           }),
           Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
             listInstances: Effect.succeed(
-              [
-                profile({ id: "claudeAgent", usedPercent: 100 }),
-                profile({ id: "personal", usedPercent: 30 }),
-              ].map(
-                (snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never,
-              ),
+              usageSnapshots([
+                usageProfile({ id: "claudeAgent", usedPercent: 100, model: "claude-opus-5-5" }),
+                usageProfile({ id: "personal", usedPercent: 30, model: "claude-opus-5-5" }),
+              ]),
             ),
           }),
           ManagedPolicy.layerTest(),

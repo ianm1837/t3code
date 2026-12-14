@@ -19,6 +19,31 @@ export function scheduledRunTaskId(
   run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
   turnItems: OrchestrationV2ThreadProjection["turnItems"],
 ): ScheduledTaskId | undefined {
+  return scheduledRunPrompt(run, turnItems)?.scheduledTaskId;
+}
+
+/** Restarts a fresh-session schedule run in a new session with its own prompt. */
+export function scheduledFreshRestart({
+  run,
+  turnItems,
+}: {
+  run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">;
+  turnItems: OrchestrationV2ThreadProjection["turnItems"];
+}) {
+  const prompt = scheduledRunPrompt(run, turnItems);
+  return run.freshContext !== true || prompt?.scheduledTaskId === undefined
+    ? undefined
+    : {
+        scheduledTaskId: prompt.scheduledTaskId,
+        freshContext: true as const,
+        text: prompt.text,
+      };
+}
+
+function scheduledRunPrompt(
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+) {
   // A steering restart replaces userMessageId; the run's first prompt still records its origin.
   // A command read loads these prompts for every fresh-context run and the thread's first run.
   let prompt: OrchestrationV2ThreadProjection["turnItems"][number] | undefined;
@@ -30,7 +55,7 @@ export function scheduledRunTaskId(
       prompt = item;
     }
   }
-  return prompt?.type === "user_message" ? prompt.scheduledTaskId : undefined;
+  return prompt?.type === "user_message" ? prompt : undefined;
 }
 
 /** Ordinal of the latest started fresh-context run. Runs before it never reach a provider again. */
