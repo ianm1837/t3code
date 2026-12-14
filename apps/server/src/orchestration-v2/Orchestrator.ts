@@ -108,6 +108,7 @@ import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
   providerThreadsRetiredByCompaction,
+  scheduledFreshRestart,
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
@@ -8535,6 +8536,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const continuedSource = projection.runs.find(
+      (run) =>
+        run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
+    );
+    const scheduledRestart =
+      continuedSource === undefined || command.freshContext === true
+        ? undefined
+        : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
+    if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
+
     // The service checked eligibility on an earlier snapshot. Recheck it here so a Snooze, Settle,
     // selection change or cache expiry that committed since drops the /compact instead of being
     // undone; a run or a delegated result that landed since makes the thread busy.
@@ -9063,6 +9074,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const plainResume =
       command.manualContinuationOfRunId !== undefined &&
+      scheduledRestart === undefined &&
       (command.createdBy === "user" || command.text === "");
     const notification = plainResume
       ? {
