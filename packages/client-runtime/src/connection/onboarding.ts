@@ -3,6 +3,7 @@ import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import { AuthTailnetIdentityTokenType } from "@t3tools/contracts/auth";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -55,6 +56,7 @@ import {
   connectionRoutes,
   isRelayLearnedRoute,
   routeEntry,
+  routeHttpBaseUrl,
   signsInThroughConnect,
   sshTargetKey,
 } from "./routes.ts";
@@ -76,6 +78,10 @@ export interface DirectPairingInput {
   readonly environmentId: EnvironmentId;
   /** A route T3 Connect found (`isRelayLearnedRoute`). */
   readonly routeId: string;
+}
+
+export interface TailnetConnectionInput {
+  readonly httpBaseUrl: string;
 }
 
 export interface BearerConnectionUpdateInput {
@@ -106,6 +112,12 @@ export class ConnectionOnboarding extends Context.Service<
     readonly pairDirectly: (
       input: DirectPairingInput,
     ) => Effect.Effect<void, ConnectionAttemptError | Persistence.ConnectionPersistenceError>;
+    readonly registerTailnet: (
+      input: TailnetConnectionInput,
+    ) => Effect.Effect<
+      Option.Option<EnvironmentId>,
+      ConnectionAttemptError | Persistence.ConnectionPersistenceError
+    >;
     readonly updateBearer: (
       input: BearerConnectionUpdateInput,
     ) => Effect.Effect<void, ConnectionAttemptError | Persistence.ConnectionPersistenceError>;
@@ -248,6 +260,112 @@ const registerPairingConnection = Effect.fn(
     .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
   return registration.target.environmentId;
 });
+
+const invalidUrlError = () =>
+  new ConnectionBlockedError({
+    reason: "configuration",
+    ...translatableDetail(msg("The environment URL is invalid.")),
+  });
+
+const sameOrigin = ({ url, origin }: { readonly url: string; readonly origin: string }) =>
+  URL.parse(url)?.origin === origin;
+
+const isTailnetSkipped = Effect.fn("clientRuntime.connection.onboarding.isTailnetSkipped")(
+  function* (match: (entry: ConnectionCatalogEntry) => boolean) {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    return [...(yield* SubscriptionRef.get(registry.entries)).values()].some(match);
+  },
+);
+
+const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding.registerTailnet")(
+  function* (input: TailnetConnectionInput) {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const presentation = yield* ClientCapabilities.ClientPresentation;
+    const httpBaseUrl = yield* Effect.try({
+      try: () => normalizeHttpBaseUrl(input.httpBaseUrl),
+      catch: invalidUrlError,
+    });
+    const origin = new URL(httpBaseUrl).origin;
+    if (
+      yield* isTailnetSkipped((entry) =>
+        connectionRoutes(entry).some((route) => {
+          const url = routeHttpBaseUrl(route);
+          return url !== null && sameOrigin({ url, origin });
+        }),
+      )
+    ) {
+      return Option.none<EnvironmentId>();
+    }
+    const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
+      Effect.mapError(mapRemoteEnvironmentError),
+    );
+    if (descriptor.capabilities.tailnetSignIn !== true) {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        ...translatableDetail(msg("This environment does not offer Tailscale sign-in.")),
+      });
+    }
+    const environmentId = descriptor.environmentId;
+    if (
+      (yield* isTailnetSkipped((entry) => entry.target.environmentId === environmentId)) ||
+      (yield* registry.isRemoved(environmentId))
+    ) {
+      return Option.none<EnvironmentId>();
+    }
+    const compatibilityError = orchestrationProtocolCompatibilityError(descriptor);
+    if (compatibilityError !== null && compatibilityError.serverUpdateRequired !== true) {
+      return yield* compatibilityError;
+    }
+    const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+    if (Option.isNone(signer)) {
+      return yield* new ConnectionBlockedError({
+        reason: "unsupported",
+        ...translatableDetail(msg("This device cannot sign in over Tailscale.")),
+      });
+    }
+    const dpopProof = yield* signer.value
+      .createProof({ method: "POST", url: environmentEndpointUrl(httpBaseUrl, "/oauth/token") })
+      .pipe(
+        Effect.mapError(
+          () =>
+            new ConnectionBlockedError({
+              reason: "configuration",
+              ...translatableDetail(msg("Could not create the environment authorization proof.")),
+            }),
+        ),
+      );
+    const access = yield* exchangeRemoteDpopAccessToken({
+      httpBaseUrl,
+      credential: environmentId,
+      credentialType: AuthTailnetIdentityTokenType,
+      clientMetadata: presentation.metadata,
+      dpopProof,
+    }).pipe(Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")));
+    const connectionId = bearerConnectionId(environmentId, httpBaseUrl);
+    const registration = new BearerConnectionRegistration({
+      target: new BearerConnectionTarget({
+        environmentId,
+        label: descriptor.label,
+        connectionId,
+      }),
+      profile: new BearerConnectionProfile({
+        connectionId,
+        environmentId,
+        label: descriptor.label,
+        httpBaseUrl,
+        wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
+        pairedOver: "tailnet",
+      }),
+      credential: new DpopConnectionCredential({
+        accessToken: access.access_token,
+        expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+      }),
+    });
+    return (yield* registry.register(registration, { onlyIfNew: true }))
+      ? Option.some(environmentId)
+      : Option.none<EnvironmentId>();
+  },
+);
 
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -552,6 +670,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
 
   // Provisioning retains the delegated onboarding operation spans.
   return ConnectionOnboarding.of({
@@ -577,6 +696,19 @@ export const make = Effect.gen(function* () {
       },
       Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
       Effect.provideService(ClientCapabilities.SshEnvironmentGateway, ssh),
+    ),
+    registerTailnet: Effect.fnUntraced(
+      function* (input) {
+        return yield* registerTailnetConnection(input);
+      },
+      Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+      Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provide(
+        Option.isSome(signer)
+          ? Context.make(ManagedRelay.ManagedRelayDpopSigner, signer.value)
+          : Context.empty(),
+      ),
     ),
     updateBearer: Effect.fnUntraced(
       function* (input) {

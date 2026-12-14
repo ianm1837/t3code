@@ -101,6 +101,7 @@ interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
+  readonly onlyIfNew?: boolean;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
 
@@ -124,6 +125,9 @@ export class EnvironmentRegistry extends Context.Service<
     ) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError | ConnectionBlockedError>;
     /** Counts sign-out cleanups, each of which ends the T3 Connect listings before it. */
     readonly relayGeneration: Effect.Effect<number>;
+    readonly isRemoved: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError>;
     /**
      * Fails when the route would add a new address to a saved user environment. Pairing that does
      * not target an environment checks this, because the server reports its own environment id.
@@ -697,11 +701,12 @@ export const make = Effect.gen(function* () {
           yield* assertKnownAddress(incoming);
         }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
+        if (options?.adopt !== undefined && options.adopt !== (yield* Ref.get(relayGeneration))) {
+          return false;
+        }
         if (
-          options?.adopt !== undefined &&
-          (options.adopt !== (yield* Ref.get(relayGeneration)) ||
-            previous !== undefined ||
-            (yield* storage.listRemoved).includes(environmentId))
+          (options?.adopt !== undefined || options?.onlyIfNew === true) &&
+          (previous !== undefined || (yield* storage.listRemoved).includes(environmentId))
         ) {
           return false;
         }
@@ -1459,6 +1464,9 @@ export const make = Effect.gen(function* () {
     start,
     register,
     relayGeneration: Ref.get(relayGeneration),
+    isRemoved: Effect.fn("EnvironmentRegistry.isRemoved")(function* (environmentId) {
+      return (yield* storage.listRemoved).includes(environmentId);
+    }),
     assertKnownAddress,
     reconcilePlatform,
     remove,
