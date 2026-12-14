@@ -2,6 +2,7 @@ import {
   authScopeRequiredResponse,
   AuthAccessTokenType,
   AuthAccessWriteScope,
+  AuthTailnetIdentityTokenType,
   AuthStandardClientScopes,
   AuthGrantScope,
   mcpClientScopes,
@@ -46,6 +47,8 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
 import * as ConnectRenewal from "./ConnectRenewal.ts";
+import * as TailnetSignIn from "./TailnetSignIn.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { checkRequestDpopProof } from "./dpop.ts";
@@ -243,6 +246,8 @@ const sessionCookieOptions = (request: HttpServerRequest.HttpServerRequest) => (
   secure: Option.exists(requestUrl(request), (url) => url.protocol === "https:"),
 });
 
+const refuseTailnetSignIn = () => failEnvironmentAuthInvalid("invalid_credential");
+
 const appendSessionCookie = (
   request: HttpServerRequest.HttpServerRequest,
   cookieName: string,
@@ -314,6 +319,9 @@ export const layer = HttpApiBuilder.group(
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
     const connectRenewal = yield* ConnectRenewal.ConnectRenewal;
+    const tailnetSignIn = yield* TailnetSignIn.TailnetSignIn;
+    const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
+      .getEnvironmentId;
 
     return handlers
       .handle(
@@ -404,6 +412,50 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle(
+        "tailnetBrowserSession",
+        Effect.fn("environment.auth.tailnetBrowserSession")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.identifier);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const identity = yield* tailnetSignIn
+              .authorize(request)
+              .pipe(Effect.catchTags({ TailnetSignInRefusedError: refuseTailnetSignIn }));
+            const previousCredential = EnvironmentAuth.selectRequestCredential(
+              request,
+              sessions.cookieName,
+              sessions.legacyCookieName,
+            );
+            const result = yield* serverAuth.createTailnetBrowserSession({
+              identity,
+              requestMetadata: deriveAuthClientMetadata({ request }),
+              previousSessionToken:
+                previousCredential &&
+                EnvironmentAuth.isBrowserCookieCredential(previousCredential.source)
+                  ? previousCredential.token
+                  : undefined,
+            });
+            yield* appendSessionCookie(
+              request,
+              sessions.cookieName,
+              result.sessionToken,
+              result.response.expiresAt,
+            );
+            yield* appendCredentialResponseHeaders;
+            return result.response;
+          },
+          Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
+            failEnvironmentAuthInvalid(
+              EnvironmentAuth.serverAuthCredentialReason(error),
+              EnvironmentAuth.serverAuthDpopFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureReason(error),
+            ),
+          ),
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("browser_session_issuance_failed", error),
+          ),
+        ),
+      )
+      .handle(
         "token",
         Effect.fn("environment.auth.token")(
           function* (args) {
@@ -446,6 +498,25 @@ export const layer = HttpApiBuilder.group(
                 ...(args.payload.client_os ? { os: args.payload.client_os } : {}),
               },
             });
+            if (args.payload.subject_token_type === AuthTailnetIdentityTokenType) {
+              if (!proof) {
+                yield* appendDpopChallengeHeader;
+                return yield* failEnvironmentAuthInvalid("invalid_credential");
+              }
+              const identity = yield* tailnetSignIn
+                .authorize(request)
+                .pipe(Effect.catchTags({ TailnetSignInRefusedError: refuseTailnetSignIn }));
+              if (args.payload.subject_token !== environmentId) {
+                return yield* failEnvironmentAuthInvalid("invalid_credential");
+              }
+              return yield* serverAuth.exchangeTailnetIdentityForAccessToken({
+                identity,
+                requestedScopes,
+                requestMetadata,
+                proofKeyThumbprint: proof.thumbprint,
+                consumeProof: proof.consume,
+              });
+            }
             if (args.payload.subject_token_type === AuthAccessTokenType) {
               if (requestedScopes !== undefined) {
                 return yield* failEnvironmentInvalidRequest("invalid_scope");
@@ -671,4 +742,4 @@ export const layer = HttpApiBuilder.group(
         ),
       );
   }),
-);
+).pipe(Layer.provide(TailnetSignIn.layer));

@@ -60,6 +60,12 @@ export interface ServerDerivedPaths {
   readonly secretsDir: string;
 }
 
+export interface TailnetSignInConfig {
+  readonly logins: ReadonlyArray<string>;
+  readonly origins: ReadonlyArray<string>;
+  readonly proxyUid: number;
+}
+
 export interface DeriveServerPathsOptions {
   readonly baseDirIsExplicit?: boolean;
 }
@@ -120,6 +126,7 @@ export class ServerConfig extends Context.Service<
     readonly tailscaleServePort: number;
     /** Turned on by this command line, so for the tailnet active now, not a remembered one. */
     readonly tailscaleServeRequested?: boolean | undefined;
+    readonly tailnetSignIn?: TailnetSignInConfig | undefined;
   }
 >()("t3/config/ServerConfig") {
   static readonly layerTest = (
