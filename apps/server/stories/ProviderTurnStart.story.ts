@@ -3,9 +3,10 @@ import * as NodeVM from "node:vm";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderSessionId, type ThreadId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { isScheduledFreshRun } from "../src/orchestration-v2/contextBoundary.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -114,6 +115,52 @@ describe("Spec: Provider turn startup", () => {
           "This provider cannot resume without a new message. Send a message to continue.",
         );
       }),
+    );
+  });
+
+  const scheduledRun = (thread: ReturnType<typeof Thread.ref>) => [
+    Story.when(Thread.create(thread)),
+    Story.when(
+      Thread.send(thread, "Scheduled prompt", {
+        freshContext: true,
+        scheduledTaskId: ScheduledTaskId.make("task:story-scheduled"),
+      }),
+    ),
+    ...Story.turnStarts(thread, /Scheduled prompt$/),
+  ];
+
+  it.effect("Resume after Stop restarts a scheduled fresh run from its prompt", () => {
+    const thread = Thread.ref("scheduled-stop-resume");
+    return story(
+      ...scheduledRun(thread),
+      Story.when(Thread.stop(thread)),
+      Story.turnInterrupts(thread),
+      Story.runs(thread, ["interrupted"]),
+
+      Story.when(Thread.continue(thread)),
+      Story.turnStarts(thread, /Scheduled prompt$/),
+      Story.runs(thread, ["interrupted", "running"]),
+      Story.projection(thread, ({ runs, turnItems }) => {
+        assert.isTrue(isScheduledFreshRun(runs.at(-1)!, turnItems));
+      }),
+    );
+  });
+
+  it.effect("restarts a scheduled fresh run from its prompt and the steer it never sent", () => {
+    const thread = Thread.ref("scheduled-steer-resume");
+    return story(
+      ...scheduledRun(thread),
+      Story.when(Thread.restart(thread, "Steer text")),
+      Story.turnInterrupts(thread),
+      Story.call(Provider.startTurn, { threadId: thread, text: /Steer text$/ }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+      Story.runs(thread, ["interrupted"]),
+
+      Story.when(Thread.continue(thread)),
+      Story.turnStarts(thread, /Scheduled prompt\n\nSteer text$/),
+      Story.runs(thread, ["interrupted", "running"]),
     );
   });
 

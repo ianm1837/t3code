@@ -9193,12 +9193,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const requestedScheduledTaskId = command.scheduledTaskId;
     const continuedSource = projection.runs.find(
       (run) =>
         run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
     );
     const scheduledRestart =
-      continuedSource === undefined || command.freshContext === true
+      continuedSource === undefined ||
+      command.freshContext === true ||
+      pendingForkTransferForThread(projection) !== undefined ||
+      pendingMergeBackTransfersForThread(projection).length > 0
         ? undefined
         : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
     if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
@@ -9330,7 +9334,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const automaticWake =
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
-      command.scheduledTaskId !== undefined;
+      requestedScheduledTaskId !== undefined;
     if (projection.thread.snoozedUntil != null && !automaticWake) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -9465,7 +9469,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.steerFollowUpOfRunId === undefined &&
       command.createdBy === "user" &&
       (command.creationSource === "web" || command.creationSource === "mobile") &&
-      command.scheduledTaskId === undefined;
+      requestedScheduledTaskId === undefined;
     // The thread lock keeps this answer true for the whole dispatch, so a steer reads it once.
     let runWithoutStop: RunId | undefined;
     if (
