@@ -773,6 +773,43 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const usageProfile = ({
+  id,
+  usedPercent,
+  model,
+}: {
+  id: string;
+  usedPercent: number;
+  model: string;
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(id),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated", email: `${id}@example.com` },
+  checkedAt: "2026-12-08T11:00:00.000Z",
+  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  usageLimits: {
+    checkedAt: "2026-12-08T11:00:00.000Z",
+    windows: [
+      {
+        id: "five_hour",
+        kind: "session",
+        label: "Session",
+        usedPercent,
+        resetsAt: "2026-12-08T15:00:00.000Z",
+      },
+    ],
+  },
+});
+
+const usageSnapshots = (providers: ReadonlyArray<ServerProvider>) =>
+  providers.map((snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never);
+
 it.effect.each([
   { status: "failed", error: "Weekly usage limit reached", mode: "queue", heldWarning: false },
   { status: "failed", error: "Weekly usage limit reached", mode: "auto", heldWarning: false },
@@ -798,6 +835,7 @@ it.effect.each([
   { status: "completed", error: null, mode: "queue", heldWarning: false },
   { status: "completed", error: null, mode: "queue", heldWarning: true },
   { status: "failed", error: null, mode: "queue", heldWarning: true, limit: "switched" },
+  { status: "failed", error: null, mode: "queue", heldWarning: true, limit: "started" },
   {
     status: "failed",
     error: "Weekly usage limit reached",
@@ -825,19 +863,44 @@ it.effect.each([
     const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const lateFallbackAction = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const watchingRun = yield* Deferred.make<void>();
+    const switches = yield* Ref.make<ReadonlyArray<string>>([]);
+    const limit = "limit" in outcome ? outcome.limit : null;
+    const usage = yield* Ref.make<ReadonlyArray<ServerProvider>>([]);
 
     const layer = makeScheduledTaskServiceLayer({
       sql,
-      settings: { autoResumeLimitedThreads: true },
+      settings: {
+        autoResumeLimitedThreads: true,
+        providerInstances: {
+          [ProviderInstanceId.make("personal")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+          },
+        },
+      },
+      providerInstances: { listInstances: Effect.map(Ref.get(usage), usageSnapshots) },
       adapters: [
         makeCapturingCodexAdapter(capturedTurns, {
           response: "ok",
           modelSelection,
           holdTurn: Effect.never,
         }),
+        {
+          ...makeCapturingCodexAdapter(capturedTurns, {
+            response: "ok",
+            modelSelection,
+            holdTurn: Effect.never,
+          }),
+          instanceId: ProviderInstanceId.make("personal"),
+        },
       ],
       decorateThreadManagement: (real) => ({
         ...real,
+        dispatch: (command) =>
+          Ref.update(switches, (all) =>
+            command.type === "message.dispatch" && command.manualContinuationOfRunId !== undefined
+              ? [...all, `${command.messageId}@${command.modelSelection?.instanceId}`]
+              : all,
+          ).pipe(Effect.andThen(real.dispatch(command))),
         waitForThread: (input) =>
           Deferred.succeed(watchingRun, undefined).pipe(Effect.andThen(real.waitForThread(input))),
         awaitActiveSteerDelivery: (id, delivery) =>
@@ -954,11 +1017,17 @@ it.effect.each([
       }
 
       if (outcome.status === "failed") {
+        if (limit === "started") {
+          yield* Ref.set(usage, [
+            usageProfile({ id: "codex", usedPercent: 100, model: modelSelection.model }),
+            usageProfile({ id: "personal", usedPercent: 20, model: modelSelection.model }),
+          ]);
+        }
         const switchMessageId = MessageId.make(`limit-switch:${threadId}:${trackedRun.id}`);
         const continuedRunId = RunId.make("run:continued");
         yield* eventSink.write({
           events: [
-            ...("limit" in outcome && outcome.limit === "switched"
+            ...(limit === "switched"
               ? [
                   {
                     id: EventId.make("seed:quota:continued-run"),
@@ -1022,6 +1091,31 @@ it.effect.each([
             },
           ],
         });
+        if (limit === "started") {
+          const started = yield* threadManagement
+            .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.created" })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.created" && event.payload.userMessageId === switchMessageId,
+              ),
+              Stream.runHead,
+            );
+          const continuation = Option.getOrThrow(started).event;
+          if (continuation.type === "run.created") {
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make("seed:quota:continuation-completed"),
+                  type: "run.updated",
+                  threadId,
+                  occurredAt: finishAt,
+                  payload: { ...continuation.payload, status: "completed", completedAt: finishAt },
+                },
+              ],
+            });
+          }
+        }
       } else if ("movedTo" in outcome && outcome.movedTo.runId === "run:3") {
         if (!("lateFallback" in outcome)) {
           yield* moveToRun3;
@@ -1082,6 +1176,10 @@ it.effect.each([
       );
       assert.equal(finalTask?.lastRunError, outcome.error);
       assert.equal(finalTask?.runCount, 1);
+      assert.deepEqual(
+        yield* Ref.get(switches),
+        limit === "started" ? [`limit-switch:${threadId}:${trackedRun.id}@personal`] : [],
+      );
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -1607,43 +1705,6 @@ it.effect.each([
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
-
-const usageProfile = ({
-  id,
-  usedPercent,
-  model,
-}: {
-  id: string;
-  usedPercent: number;
-  model: string;
-}): ServerProvider => ({
-  instanceId: ProviderInstanceId.make(id),
-  driver: ProviderDriverKind.make("claudeAgent"),
-  enabled: true,
-  installed: true,
-  version: null,
-  status: "ready",
-  auth: { status: "authenticated", email: `${id}@example.com` },
-  checkedAt: "2026-12-08T11:00:00.000Z",
-  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
-  slashCommands: [],
-  skills: [],
-  usageLimits: {
-    checkedAt: "2026-12-08T11:00:00.000Z",
-    windows: [
-      {
-        id: "five_hour",
-        kind: "session",
-        label: "Session",
-        usedPercent,
-        resetsAt: "2026-12-08T15:00:00.000Z",
-      },
-    ],
-  },
-});
-
-const usageSnapshots = (providers: ReadonlyArray<ServerProvider>) =>
-  providers.map((snapshot) => ({ snapshot: { getSnapshot: Effect.succeed(snapshot) } }) as never);
 
 it.effect("starts a run on another profile while the pinned one is out of usage", () =>
   Effect.gen(function* () {

@@ -26,7 +26,6 @@ import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import {
   profileSwitchCommand,
   profileSwitchPrompt,
-  scheduledFreshRestart,
   switchProfileAfterUsageLimit,
 } from "./UsageLimitProfileSwitch.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -7282,22 +7281,92 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           (yield* orchestrator.getThreadProjection(threadId)).runs,
           after.runs.length,
         );
+      }),
+  );
 
-        const recovery = yield* scheduledFreshRestart({ threadId, runId: continued.id });
-        assert.isNotNull(recovery);
-        if (recovery === null) return;
-        yield* orchestrator.dispatch(recovery);
-        const recovered = yield* orchestrator.getThreadProjection(threadId);
-        const resumed = recovered.runs.find(
-          (run) => run.manualContinuationOfRunId === continued.id,
+  it.effect(
+    "restarts a scheduled fresh run fresh at its reset after the profile switch was refused",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, source, now, switchProfile } = yield* seedLimitedThread({
+          name: "scheduled-reset",
+          stopped: false,
+          scheduledTaskId: ScheduledTaskId.make("task:profile-switch-reset"),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("profile-switch:archive:scheduled-reset"),
+          threadId,
+        });
+        assert.equal((yield* Effect.exit(switchProfile))._tag, "Failure");
+        yield* orchestrator.dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make("profile-switch:unarchive:scheduled-reset"),
+          threadId,
+        });
+        assert.equal((yield* Effect.exit(switchProfile))._tag, "Failure");
+        const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        const arm = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now));
+        assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: arm.commandId,
+          threadId,
+          limitRecovery: arm.limitRecovery,
+        });
+        const armed = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        yield* TestClock.adjust("4 hours");
+        const resume = limitRecoveryCommand(
+          armed,
+          true,
+          DateTime.toEpochMillis(yield* DateTime.now),
         );
-        assert.equal(resumed?.providerInstanceId, alternateInstanceId);
-        assert.isTrue(resumed !== undefined && isScheduledFreshRun(resumed, recovered.turnItems));
+        assert(resume?.type === "message.dispatch");
+        yield* orchestrator.dispatch(resume);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const resumed = after.runs.find((run) => run.usageLimitContinuationOfRunId === source.id);
+        assert.equal(resumed?.providerInstanceId, source.providerInstanceId);
+        assert.isTrue(resumed !== undefined && isScheduledFreshRun(resumed, after.turnItems));
         assert.equal(
-          recovered.messages.find((candidate) => candidate.id === resumed?.userMessageId)?.text,
+          after.messages.find((message) => message.id === resumed?.userMessageId)?.text,
           "Start work.",
         );
       }),
+  );
+
+  it.effect("Resume restarts a limited scheduled fresh run fresh with its own prompt", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, source } = yield* seedLimitedThread({
+        name: "scheduled-resume",
+        stopped: false,
+        scheduledTaskId: ScheduledTaskId.make("task:profile-switch-resume"),
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("profile-switch:resume:scheduled-resume"),
+        threadId,
+        messageId: MessageId.make("profile-switch:resume:scheduled-resume"),
+        manualContinuationOfRunId: source.id,
+        text: "Continue where you left off.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const resumed = after.runs.find((run) => run.manualContinuationOfRunId === source.id);
+      assert.isTrue(resumed !== undefined && isScheduledFreshRun(resumed, after.turnItems));
+      const message = after.messages.find(
+        (candidate) => candidate.id === "profile-switch:resume:scheduled-resume",
+      );
+      assert.equal(message?.text, "Start work.");
+      assert.isUndefined(message?.notification);
+    }),
   );
 
   it.effect("arms the usual recovery when a Stop reached the run before its limit", () =>

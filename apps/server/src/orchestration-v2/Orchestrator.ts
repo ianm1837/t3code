@@ -124,6 +124,7 @@ import {
   contextBoundaryOrdinal,
   isScheduledFreshRun,
   providerThreadsRetiredByCompaction,
+  scheduledFreshRestart,
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
@@ -9192,6 +9193,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const continuedSource = projection.runs.find(
+      (run) =>
+        run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
+    );
+    const scheduledRestart =
+      continuedSource === undefined || command.freshContext === true
+        ? undefined
+        : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
+    if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
+
     // Eligibility came from an earlier snapshot, so a Snooze, Settle, selection change, cache expiry
     // or new work since then drops the /compact. After a fresh-session schedule run it would
     // continue the thread's conversation instead: a cold session, or a handoff to an empty one.
@@ -9785,6 +9796,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const plainResume =
       command.manualContinuationOfRunId !== undefined &&
+      scheduledRestart === undefined &&
       (command.createdBy === "user" || command.text === "");
     const notification = plainResume
       ? {
