@@ -3,6 +3,8 @@
   "e5b62c3f63ffccc9": "Attach a recording instead of transcribing it when the model supports audio.",
   "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
   "86e2b95d33827ca8": "Voice settings",
+  "0a5b473c9456eccd": "This environment does not offer Tailscale sign-in.",
+  "f1b54d07507c5698": "This device cannot sign in over Tailscale.",
   "20bcb51b72f81d18": "Load anyway",
   "ff043b6f11a3c75e": "This file is too large to preview.",
   "1cddd78588e82fc5": "Chats",
