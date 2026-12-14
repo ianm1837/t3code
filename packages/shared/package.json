@@ -161,6 +161,7 @@
     "./orchestrationV2PendingBackgroundWork": "./src/orchestrationV2PendingBackgroundWork.ts",
     "./orchestrationV2ManualContinuation": "./src/orchestrationV2ManualContinuation.ts",
     "./hostClassification": "./src/hostClassification.ts",
+    "./procNetTcp": "./src/procNetTcp.ts",
     "./cliRelease": "./src/cliRelease.ts",
     "./diffCutLines": "./src/diffCutLines.ts",
     "./gitPatchPath": "./src/gitPatchPath.ts",
