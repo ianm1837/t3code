@@ -10152,12 +10152,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const requestedScheduledTaskId = command.scheduledTaskId;
     const continuedSource = projection.runs.find(
       (run) =>
         run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
     );
     const scheduledRestart =
-      continuedSource === undefined || command.freshContext === true
+      continuedSource === undefined ||
+      command.freshContext === true ||
+      pendingForkTransferForThread(projection) !== undefined ||
+      pendingMergeBackTransfersForThread(projection).length > 0
         ? undefined
         : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
     if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
@@ -10282,7 +10286,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.captain != null &&
       projection.thread.settledOverride === "settled" &&
       (command.createdBy !== "user" ||
-        command.scheduledTaskId !== undefined ||
+        requestedScheduledTaskId !== undefined ||
         // Sent before the captain was settled; its turn ended before it could read it.
         command.steerFollowUpOfRunId !== undefined);
     // Idle compaction gives the agent no turn in which to keep its thread open again.
@@ -10322,7 +10326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.restartContinuationOfRunId !== undefined ||
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
-      command.scheduledTaskId !== undefined;
+      requestedScheduledTaskId !== undefined;
     if (projection.thread.snoozedUntil != null && !automaticWake) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -10407,7 +10411,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const goalCommand = yield* goalCommandFor(command, command, modelSelection.instanceId);
     if (goalCommand !== null) yield* refuseCaptainGoal(command, projection.thread, goalCommand);
     const sentByUserFromClient =
-      command.steerFollowUpOfRunId === undefined && isDirectUserMessage(command);
+      command.steerFollowUpOfRunId === undefined &&
+      isDirectUserMessage({ ...command, scheduledTaskId: requestedScheduledTaskId });
     // A client can queue during setup or still see an idle thread when a captain starts.
     // Both are ordinary sends unless the caller explicitly requested a separate turn.
     const deliveryIntent =

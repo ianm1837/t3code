@@ -49,6 +49,7 @@ Choose **Resume** in an empty composer after reset. If the provider gives a rese
 
 - **Delegated work** can wait up to five minutes for a known quota reset. For longer waits, the parent receives the limit and reset time. Settling or archiving the parent prevents automatic retries of its local subagents. A **Resume at reset** choice on the child still applies. Cancel a task you’ve replaced so it stays stopped.
 - **Workflow steps** follow the workflow’s retry policy. You can still choose **Resume at reset** on a specific step.
+- **Scheduled tasks** set to **One thread (fresh session each run)** start a limited run over from its prompt in a new session instead, including when you press **Resume**, so anything the run already did may happen again.
 
 ## Side chats
 
