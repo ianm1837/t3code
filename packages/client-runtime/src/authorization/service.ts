@@ -1,6 +1,10 @@
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
-import { AuthAccessTokenType, connectDeviceVerificationCode } from "@t3tools/contracts/auth";
+import {
+  AuthAccessTokenType,
+  connectDeviceVerificationCode,
+  AuthTailnetIdentityTokenType,
+} from "@t3tools/contracts/auth";
 import { type ClientConnectionMethod, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { RelayEnvironmentConnectScope } from "@t3tools/contracts/relay";
@@ -120,6 +124,7 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly connectionId: string;
       readonly httpBaseUrl: string;
       readonly wsBaseUrl: string;
+      readonly tailnetSignIn?: boolean;
     }) => Effect.Effect<AuthorizedSocket, ConnectionAttemptError>;
     readonly authorizeDirectDpopHttp: (
       connection: DirectDpopConnection,
@@ -862,6 +867,54 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     return { ...issued, fromCache: selected.fromCache, identity };
   });
 
+  const directExchange = Effect.fn("clientRuntime.connection.remote.directExchange")(function* ({
+    connection,
+    credential,
+    credentialType,
+  }: {
+    readonly connection: DirectDpopConnection;
+    readonly credential: string;
+    readonly credentialType: typeof AuthAccessTokenType | typeof AuthTailnetIdentityTokenType;
+  }) {
+    const proof = yield* signer
+      .createProof({
+        method: "POST",
+        url: environmentEndpointUrl(connection.httpBaseUrl, "/oauth/token"),
+      })
+      .pipe(
+        Effect.mapError(proofError(msg("Could not create the environment authorization proof."))),
+      );
+    const access = yield* exchangeRemoteDpopAccessToken({
+      httpBaseUrl: connection.httpBaseUrl,
+      credential,
+      credentialType,
+      dpopProof: proof,
+      ...(credentialType === AuthTailnetIdentityTokenType
+        ? { clientMetadata: presentation.metadata }
+        : {}),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+    const issued = new DpopConnectionCredential({
+      accessToken: access.access_token,
+      expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
+    });
+    yield* credentials.put(connection.connectionId, issued);
+    return issued;
+  });
+
+  const tailnetSignIn = (connection: DirectDpopConnection) => {
+    const tailnet = connection.tailnetSignIn;
+    return tailnet === undefined
+      ? Effect.fail(credentialMissingError(connection.connectionId))
+      : directExchange({
+          connection,
+          credential: tailnet.environmentId,
+          credentialType: AuthTailnetIdentityTokenType,
+        }).pipe(
+          Effect.mapError((error) => mapDpopSocketError(error, "direct")),
+          Effect.withSpan("environment.authorization.tailnetSignIn"),
+        );
+  };
+
   // Requests for the same credential share a renewal without waiting on other hosts.
   const directDpopToken = Effect.fn("clientRuntime.connection.remote.directDpopToken")(function* (
     connection: DirectDpopConnection,
@@ -872,7 +925,7 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       Effect.gen(function* () {
         const stored = yield* credentials.get(connection.connectionId);
         if (Option.isNone(stored) || stored.value._tag !== "DpopConnectionCredential") {
-          return yield* credentialMissingError(connection.connectionId);
+          return yield* tailnetSignIn(connection);
         }
         const current = stored.value;
         const now = yield* Clock.currentTimeMillis;
@@ -882,32 +935,20 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         ) {
           return current;
         }
-        const proof = yield* signer
-          .createProof({
-            method: "POST",
-            url: environmentEndpointUrl(connection.httpBaseUrl, "/oauth/token"),
-          })
-          .pipe(
-            Effect.mapError(
-              proofError(msg("Could not create the environment authorization proof.")),
-            ),
-          );
-        const access = yield* exchangeRemoteDpopAccessToken({
-          httpBaseUrl: connection.httpBaseUrl,
+        return yield* directExchange({
+          connection,
           credential: current.accessToken,
           credentialType: AuthAccessTokenType,
-          dpopProof: proof,
         }).pipe(
-          Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
           Effect.withSpan("environment.authorization.directRenewal"),
+          Effect.catch((error) =>
+            connection.tailnetSignIn !== undefined &&
+            error._tag === "EnvironmentAuthInvalidError" &&
+            error.dpopFailureReason === undefined
+              ? tailnetSignIn(connection)
+              : Effect.fail(mapDpopSocketError(error, "direct")),
+          ),
         );
-        const renewed = new DpopConnectionCredential({
-          accessToken: access.access_token,
-          expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
-        });
-        yield* credentials.put(connection.connectionId, renewed);
-        return renewed;
       }),
     );
   });
@@ -956,7 +997,13 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
         httpBaseUrl: input.httpBaseUrl,
         connectionMethod: "direct",
       });
-      const connection = { connectionId: input.connectionId, httpBaseUrl: input.httpBaseUrl };
+      const connection: DirectDpopConnection = {
+        connectionId: input.connectionId,
+        httpBaseUrl: input.httpBaseUrl,
+        ...(input.tailnetSignIn === true
+          ? { tailnetSignIn: { environmentId: input.expectedEnvironmentId } }
+          : {}),
+      };
       const minted = yield* directDpopToken(connection);
       const authorized = (
         credential: DpopConnectionCredential,
@@ -986,7 +1033,8 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           Result.isFailure(socket) &&
           socket.failure._tag === "EnvironmentAuthInvalidError" &&
           socket.failure.reason === "invalid_credential" &&
-          socket.failure.credentialFailureReason !== "session_revoked" &&
+          (connection.tailnetSignIn !== undefined ||
+            socket.failure.credentialFailureReason !== "session_revoked") &&
           socket.failure.dpopFailureReason === undefined
         ) {
           credential = yield* directDpopToken(connection, credential.accessToken);

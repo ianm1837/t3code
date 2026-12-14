@@ -1,6 +1,7 @@
 import {
   AuthAccessTokenType,
   AuthEnvironmentBootstrapTokenType,
+  type AuthTailnetIdentityTokenType,
   AuthTokenExchangeGrantType,
   type AuthClientPresentationMetadata,
   type AuthEnvironmentScope,
@@ -149,7 +150,10 @@ export const exchangeRemoteDpopAccessToken = Effect.fn(
   readonly httpBaseUrl: string;
   readonly credential: string;
   /** An access token renews its own session on hosts that advertise `accessTokenRenewal`. */
-  readonly credentialType?: typeof AuthEnvironmentBootstrapTokenType | typeof AuthAccessTokenType;
+  readonly credentialType?:
+    | typeof AuthEnvironmentBootstrapTokenType
+    | typeof AuthAccessTokenType
+    | typeof AuthTailnetIdentityTokenType;
   /** The account sign-in a new T3 Connect session comes from. */
   readonly accountSession?: string;
   /** Proves that sign-in is live. Only for renewing a T3 Connect session, and only over HTTPS. */

@@ -102,6 +102,7 @@ interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
+  readonly onlyIfNew?: boolean;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
 
@@ -138,6 +139,9 @@ export class EnvironmentRegistry extends Context.Service<
     >;
     /** Counts sign-out cleanups, each of which ends the T3 Connect listings before it. */
     readonly relayGeneration: Effect.Effect<number>;
+    readonly isRemoved: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<boolean, Persistence.ConnectionPersistenceError>;
     /**
      * Fails when the route would add a new address to a saved user environment. Pairing that does
      * not target an environment checks this, because the server reports its own environment id.
@@ -765,6 +769,12 @@ export const make = Effect.gen(function* () {
           );
           // Another tab saved it first, maybe with a direct pairing. Use it as it is.
           if (stored.length > 0) return yield* installStoredLocked(environmentId, stored);
+        }
+        if (
+          options?.onlyIfNew === true &&
+          (previous !== undefined || (yield* storage.listRemoved).includes(environmentId))
+        ) {
+          return false;
         }
         const existing = previous === undefined ? [] : connectionRoutes(previous);
         const sameAddress = findRouteToSameAddress(existing, incoming);
@@ -1580,6 +1590,9 @@ export const make = Effect.gen(function* () {
     start,
     register,
     relayGeneration: Ref.get(relayGeneration),
+    isRemoved: Effect.fn("EnvironmentRegistry.isRemoved")(function* (environmentId) {
+      return (yield* storage.listRemoved).includes(environmentId);
+    }),
     assertKnownAddress,
     reconcilePlatform,
     remove,
