@@ -64,6 +64,9 @@ const layerProvidedClientConnection = layerClientState.pipe(
     Connection.layerWithOptions({
       ...WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS,
       pingInterval: "10 seconds",
+      tailnetServers: ((import.meta.env.VITE_T3_TAILNET_SERVERS as string | undefined) ?? "")
+        .split(",")
+        .filter((server) => URL.parse(server.trim())?.origin !== window.location.origin),
     }),
   ),
   Layer.provideMerge(

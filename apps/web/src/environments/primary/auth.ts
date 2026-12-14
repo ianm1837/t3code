@@ -322,6 +322,26 @@ function isTransportError(error: unknown): boolean {
   return HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError";
 }
 
+async function signInOverTailnet(): Promise<boolean> {
+  try {
+    const descriptor = await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(Effect.flatMap((client) => client.metadata.descriptor())),
+    );
+    if (descriptor.capabilities.tailnetSignIn !== true) {
+      return false;
+    }
+    await runPrimaryHttp(
+      PrimaryEnvironmentHttpClient.pipe(
+        Effect.flatMap((client) => client.auth.tailnetBrowserSession()),
+      ),
+    );
+    await waitForAuthenticatedSessionAfterBootstrap();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function bootstrapServerAuth(urlCredential: string | null): Promise<ServerAuthGateState> {
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated && !urlCredential) {
@@ -330,10 +350,9 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
 
   const bootstrapCredential = urlCredential ?? getDesktopBootstrapCredential();
   if (!bootstrapCredential) {
-    return {
-      status: "requires-auth",
-      auth: currentSession.auth,
-    };
+    return (await signInOverTailnet())
+      ? { status: "authenticated" }
+      : { status: "requires-auth", auth: currentSession.auth };
   }
 
   try {

@@ -5,6 +5,8 @@ import type {
 } from "@t3tools/contracts/auth";
 import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { createBrowserHistory } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -98,6 +100,11 @@ async function installAuthApi(input: {
   readonly browserSession?: (
     credential: string,
   ) => Effect.Effect<AuthBrowserSessionResult, EnvironmentAuthInvalidError>;
+  readonly descriptor?: ExecutionEnvironmentDescriptor;
+  readonly tailnetBrowserSession?: () => Effect.Effect<
+    AuthBrowserSessionResult,
+    EnvironmentAuthInvalidError
+  >;
   readonly pairingCredential?: (payload: AuthCreatePairingCredentialInput) => Effect.Effect<{
     readonly id: string;
     readonly credential: string;
@@ -107,6 +114,8 @@ async function installAuthApi(input: {
 }) {
   const testApi = await installEnvironmentHttpTest({
     ...(input.session ? { session: () => Effect.succeed(input.session!()) } : {}),
+    ...(input.descriptor ? { descriptor: () => Effect.succeed(input.descriptor!) } : {}),
+    ...(input.tailnetBrowserSession ? { tailnetBrowserSession: input.tailnetBrowserSession } : {}),
     ...(input.browserSession
       ? { browserSession: (payload) => input.browserSession!(payload.credential) }
       : {}),
@@ -215,6 +224,43 @@ describe("resolveInitialServerAuthGateState", () => {
       vi.advanceTimersByTimeAsync(1_000),
     ]);
     expect(testApi.calls.browserSession).toEqual([{ credential: "desktop-bootstrap-token" }]);
+  });
+
+  it.each([
+    { label: "signs in", refused: false },
+    { label: "falls through to pairing when refused", refused: true },
+  ])("over Tailscale, an unpaired browser $label", async ({ refused }) => {
+    let signedIn = false;
+    const testApi = await installAuthApi({
+      session: () =>
+        signedIn ? authenticatedSession(LOOPBACK_AUTH) : unauthenticatedSession(LOOPBACK_AUTH),
+      descriptor: {
+        environmentId: EnvironmentId.make("environment-tailnet"),
+        label: "Tailnet host",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.0.0-test",
+        capabilities: { repositoryIdentity: true, tailnetSignIn: true },
+      },
+      tailnetBrowserSession: () =>
+        refused
+          ? Effect.fail(
+              new EnvironmentAuthInvalidError({
+                code: "auth_invalid",
+                reason: "invalid_credential",
+                traceId: "trace-tailnet-refused",
+              }),
+            )
+          : Effect.sync(() => {
+              signedIn = true;
+              return browserSession(["orchestration:read", "access:write"]);
+            }),
+    });
+    const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual(
+      refused ? { status: "requires-auth", auth: LOOPBACK_AUTH } : { status: "authenticated" },
+    );
+    expect(testApi.calls.tailnetBrowserSession).toBe(1);
   });
 
   it("takes a pairing token from the location hash and strips it immediately", async () => {
