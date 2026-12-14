@@ -450,3 +450,61 @@ describe("limitRecoveryCommand arming", () => {
       }),
   );
 });
+
+it.effect("disarms auto-resume once its resume was refused for good", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const dispatched =
+      yield* Queue.unbounded<
+        Parameters<ThreadManagement.ThreadManagementServiceShape["dispatch"]>[0]
+      >();
+    const candidate = failedThread(6 * HOUR_MS, HOUR_MS);
+    const limitRecovery = {
+      runId: candidate.latestRunId!,
+      resetAt: candidate.usageLimitResetAt!,
+      autoResume: true,
+    };
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Scheduler.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.succeed([{ ...candidate, limitRecovery }]),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: (command) =>
+              command.type === "message.dispatch"
+                ? Effect.fail(
+                    new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      detail: "Send a message without /clear to apply the merged context first.",
+                    }),
+                  )
+                : Queue.offer(dispatched, command).pipe(Effect.as({} as never)),
+          }),
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              autoResumeLimitedThreads: true,
+              snoozeLimitedThreads: false,
+            } as never),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const command = yield* Queue.take(dispatched);
+      assert.equal(command.type, "thread.metadata.update");
+      if (command.type !== "thread.metadata.update") return;
+      assert.deepEqual(command.limitRecovery, {
+        ...limitRecovery,
+        autoResume: false,
+        snooze: false,
+      });
+    }).pipe(Effect.provide(layer));
+  }),
+);

@@ -1173,17 +1173,9 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage =
-        unsentResumeMessage === undefined
+        unsentResumeMessage === undefined || isScheduledFreshRun(run, projection.turnItems)
           ? message
-          : !isScheduledFreshRun(run, projection.turnItems)
-            ? unsentResumeMessage
-            : unsentResumeMessage.scheduledTaskId !== undefined
-              ? message
-              : {
-                  ...message,
-                  text: `${message.text}\n\n${unsentResumeMessage.text}`,
-                  attachments: [...message.attachments, ...unsentResumeMessage.attachments],
-                };
+          : unsentResumeMessage;
       const nativeResume = manualResume && unsentResumeMessage === undefined && message.text === "";
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {

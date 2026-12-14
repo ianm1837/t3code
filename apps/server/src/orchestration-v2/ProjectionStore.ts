@@ -2347,12 +2347,7 @@ export function threadShellFromProjection(
     );
   const latestUserAuthoredMessageAt =
     userMessages.find(
-      (message) =>
-        message.createdBy === "user" &&
-        (message.scheduledTaskId === undefined ||
-          runs.some(
-            (run) => run.id === message.runId && run.manualContinuationOfRunId !== undefined,
-          )),
+      (message) => message.createdBy === "user" && message.scheduledTaskId === undefined,
     )?.updatedAt ?? null;
   const latestCompletedRunRequestedAt =
     runs
@@ -11863,14 +11858,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${
           authored
             ? sql`AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                  AND (
-                    json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                    OR EXISTS (
-                      SELECT 1 FROM orchestration_v2_projection_runs run
-                      WHERE run.run_id = message.run_id
-                        AND json_extract(run.payload_json, '$.manualContinuationOfRunId') IS NOT NULL
-                    )
-                  )`
+                  AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL`
             : sql``
         }
         AND NOT ${isIdleCompactionMessage("message")}
