@@ -6,6 +6,8 @@
   "fb3692e31c480e22": "Grabar audio",
   "e5b62c3f63ffccc9": "Adjunta la grabación sin transcribirla cuando el modelo admita audio.",
   "50b334d6f70f8d11": "Audio original",
+  "0a5b473c9456eccd": "Este entorno no ofrece inicio de sesión con Tailscale.",
+  "f1b54d07507c5698": "Este dispositivo no puede iniciar sesión a través de Tailscale.",
   "58340a699c9ec941": "Chat lateral",
   "80b5e637e4e2b99b": "Los comentarios deben estar vinculados a una línea dentro del diff.",
   "ee478f4526b4ca8f": "Hilo",

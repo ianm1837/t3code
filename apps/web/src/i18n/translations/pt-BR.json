@@ -6,6 +6,8 @@
   "fb3692e31c480e22": "Gravar áudio",
   "e5b62c3f63ffccc9": "Anexe a gravação sem transcrevê-la quando o modelo aceitar áudio.",
   "50b334d6f70f8d11": "Áudio original",
+  "0a5b473c9456eccd": "Este ambiente não oferece login pelo Tailscale.",
+  "f1b54d07507c5698": "Este dispositivo não consegue fazer login pelo Tailscale.",
   "58340a699c9ec941": "Chat paralelo",
   "80b5e637e4e2b99b": "Os comentários devem estar vinculados a uma linha dentro do diff.",
   "ee478f4526b4ca8f": "Thread",
