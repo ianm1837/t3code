@@ -40,6 +40,17 @@ export const traceMaxFilesConfig = Config.Int("T3CODE_TRACE_MAX_FILES").pipe(
   Config.withDefault(10),
 );
 
+const commaSeparatedConfig = (name: string) =>
+  Config.String(name).pipe(
+    Config.withDefault(""),
+    Config.map((value) =>
+      value
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0),
+    ),
+  );
+
 const EnvServerConfig = Config.all({
   logLevel: Config.LogLevel("T3CODE_LOG_LEVEL").pipe(Config.withDefault("Info")),
   traceMinLevel: Config.LogLevel("T3CODE_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
@@ -78,15 +89,10 @@ const EnvServerConfig = Config.all({
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
   t3Home: Config.String("T3CODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
-    Config.withDefault(""),
-    Config.map((value) =>
-      value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0),
-    ),
-  ),
+  devAllowedOrigins: commaSeparatedConfig("T3CODE_DEV_ALLOWED_ORIGINS"),
+  tailnetSignInLogins: commaSeparatedConfig("T3CODE_TAILNET_SIGN_IN"),
+  tailnetSignInOrigins: commaSeparatedConfig("T3CODE_TAILNET_SIGN_IN_ORIGINS"),
+  tailnetProxyUid: Config.Int("T3CODE_TAILNET_PROXY_UID").pipe(Config.withDefault(0)),
   noBrowser: Config.Boolean("T3CODE_NO_BROWSER").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -477,6 +483,15 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     logWebSocketEvents,
     tailscaleServeEnabled,
     tailscaleServePort,
+    ...(env.tailnetSignInLogins.length === 0
+      ? {}
+      : {
+          tailnetSignIn: {
+            logins: env.tailnetSignInLogins,
+            origins: env.tailnetSignInOrigins,
+            proxyUid: env.tailnetProxyUid,
+          },
+        }),
   };
 
   return config;
