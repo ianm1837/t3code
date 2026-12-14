@@ -187,7 +187,7 @@ const TAILNET_SIGN_IN_RETRY = Schedule.exponential("2 seconds").pipe(
   Schedule.upTo({ duration: Duration.days(1) }),
 );
 
-export const signInToTailnetServers = Effect.fn("connection.signInToTailnetServers")(function* (
+const signInToTailnetServers = Effect.fn("connection.signInToTailnetServers")(function* (
   servers: ReadonlyArray<string>,
 ) {
   const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
