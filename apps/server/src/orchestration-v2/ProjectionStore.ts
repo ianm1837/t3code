@@ -2613,12 +2613,7 @@ export function threadShellFromProjection(
     );
   const latestUserAuthoredMessageAt =
     userMessages.find(
-      (message) =>
-        message.createdBy === "user" &&
-        (message.scheduledTaskId === undefined ||
-          runs.some(
-            (run) => run.id === message.runId && run.manualContinuationOfRunId !== undefined,
-          )),
+      (message) => message.createdBy === "user" && message.scheduledTaskId === undefined,
     )?.updatedAt ?? null;
   const latestCompletedRunRequestedAt =
     runs

@@ -53,8 +53,8 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
-  type ServerProvider,
   ThreadId,
+  ContextTransferId,
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -7435,6 +7435,84 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         ],
       });
       assert.isFalse(yield* switchProfile);
+    }),
+  );
+
+  it.effect("a resume refused for a pending merge-back can be disarmed instead of retried", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const { threadId, now, switchProfile } = yield* seedLimitedThread({
+        name: "scheduled-transfer",
+        stopped: false,
+        scheduledTaskId: ScheduledTaskId.make("task:profile-switch-transfer"),
+      });
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make("profile-switch:transfer:scheduled-transfer"),
+            type: "context-transfer.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: ContextTransferId.make("profile-switch:transfer:scheduled-transfer"),
+              type: "merge_back",
+              sourceThreadId: ThreadId.make("profile-switch:fork:scheduled-transfer"),
+              targetThreadId: threadId,
+              sourcePoint: { threadId: ThreadId.make("profile-switch:fork:scheduled-transfer") },
+              basePoint: null,
+              sourceProviderInstanceId: null,
+              targetProviderInstanceId: null,
+              targetRunId: null,
+              status: "pending",
+              resolution: null,
+              createdBy: "user",
+              error: null,
+              createdAt: now,
+              updatedAt: now,
+              consumedAt: null,
+            },
+          },
+        ],
+      });
+      assert.equal((yield* Effect.exit(switchProfile))._tag, "Failure");
+      const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      )!;
+      const arm = limitRecoveryCommand(shell, true, DateTime.toEpochMillis(now));
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      yield* TestClock.adjust("4 hours");
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const armed = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      )!;
+      const resume = limitRecoveryCommand(armed, true, nowMs);
+      assert(resume?.type === "message.dispatch");
+      const refused = yield* Effect.flip(orchestrator.dispatch(resume));
+      assert(refused._tag === "OrchestratorDispatchError");
+      assert.equal(
+        refused.cause,
+        "Send a message without /clear to apply the merged context first.",
+      );
+      assert.equal(
+        (yield* Effect.flip(orchestrator.dispatch(resume)))._tag,
+        "OrchestratorCommandPreviouslyRejectedError",
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`limit-disarm:${resume.commandId}`),
+        threadId,
+        limitRecovery: { ...arm.limitRecovery, autoResume: false, snooze: false },
+      });
+      const disarmed = (yield* orchestrator.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      )!;
+      assert.isNull(limitRecoveryCommand(disarmed, true, nowMs));
     }),
   );
 

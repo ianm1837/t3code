@@ -146,23 +146,29 @@ describe("Spec: Provider turn startup", () => {
     );
   });
 
-  it.effect("restarts a scheduled fresh run from its prompt and the steer it never sent", () => {
-    const thread = Thread.ref("scheduled-steer-resume");
-    return story(
-      ...scheduledRun(thread),
-      Story.when(Thread.restart(thread, "Steer text")),
-      Story.turnInterrupts(thread),
-      Story.call(Provider.startTurn, { threadId: thread, text: /Steer text$/ }),
-      Story.succeed(Provider.startTurn),
-      Story.emit(Provider.turnRunning(thread)),
-      Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
-      Story.runs(thread, ["interrupted"]),
+  it.effect(
+    "restarts a scheduled fresh run from its prompt alone after a steer it never sent",
+    () => {
+      const thread = Thread.ref("scheduled-steer-resume");
+      return story(
+        ...scheduledRun(thread),
+        Story.when(Thread.restart(thread, "Steer text")),
+        Story.turnInterrupts(thread),
+        Story.call(Provider.startTurn, { threadId: thread, text: /Steer text$/ }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        Story.runs(thread, ["interrupted"]),
 
-      Story.when(Thread.continue(thread)),
-      Story.turnStarts(thread, /Scheduled prompt\n\nSteer text$/),
-      Story.runs(thread, ["interrupted", "running"]),
-    );
-  });
+        Story.when(Thread.continue(thread)),
+        Story.turnStarts(thread, /^(?![\s\S]*Steer text)[\s\S]*Scheduled prompt$/),
+        Story.projection(thread, ({ messages }) => {
+          assert.isTrue(messages.some((message) => message.text === "Steer text"));
+        }),
+        Story.runs(thread, ["interrupted", "running"]),
+      );
+    },
+  );
 
   it.effect("uses the new steering instruction when a manual continuation is restarted", () => {
     const thread = Thread.ref("steered-continuation");

@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -81,7 +82,27 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          const recovery = thread.limitRecovery;
+          yield* threads.dispatch(command).pipe(
+            Effect.catchTags({
+              OrchestratorCommandPreviouslyRejectedError: (rejected) =>
+                command.type !== "message.dispatch" ||
+                command.usageLimitContinuationOfRunId === undefined ||
+                recovery == null
+                  ? Effect.fail(rejected)
+                  : threads.dispatch({
+                      type: "thread.metadata.update",
+                      commandId: CommandId.make(`limit-disarm:${command.commandId}`),
+                      threadId: thread.id,
+                      limitRecovery: {
+                        runId: recovery.runId,
+                        resetAt: recovery.resetAt,
+                        autoResume: false,
+                        snooze: false,
+                      },
+                    }),
+            }),
+          );
         }
       }).pipe(
         Effect.catchCause((cause) =>

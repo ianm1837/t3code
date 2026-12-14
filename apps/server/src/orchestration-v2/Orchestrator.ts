@@ -9199,10 +9199,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run.id === (command.manualContinuationOfRunId ?? command.usageLimitContinuationOfRunId),
     );
     const scheduledRestart =
-      continuedSource === undefined ||
-      command.freshContext === true ||
-      pendingForkTransferForThread(projection) !== undefined ||
-      pendingMergeBackTransfersForThread(projection).length > 0
+      continuedSource === undefined || command.freshContext === true
         ? undefined
         : scheduledFreshRestart({ run: continuedSource, turnItems: projection.turnItems });
     if (scheduledRestart !== undefined) command = { ...command, ...scheduledRestart };
