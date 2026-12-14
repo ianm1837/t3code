@@ -21,6 +21,7 @@ import { WorkflowForge, unavailable as unavailableForge } from "../workflows/Wor
 import * as WorkflowStore from "../workflows/WorkflowStore.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
+import { isScheduledFreshRun } from "./contextBoundary.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import {
   profileSwitchCommand,
@@ -6989,7 +6990,15 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     },
   });
 
-  const seedLimitedThread = ({ name, stopped }: { name: string; stopped: boolean }) =>
+  const seedLimitedThread = ({
+    name,
+    stopped,
+    scheduledTaskId,
+  }: {
+    name: string;
+    stopped: boolean;
+    scheduledTaskId?: ScheduledTaskId;
+  }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
@@ -7035,6 +7044,9 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           text: suffix === "start" ? "Start work." : "Follow up.",
           attachments: [],
           modelSelection,
+          ...(suffix === "start" && scheduledTaskId !== undefined
+            ? { scheduledTaskId, freshContext: true }
+            : {}),
           dispatchMode,
           createdBy: "user",
           creationSource: "web",
@@ -7107,38 +7119,47 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           },
         ],
       });
-      const switchProfile = switchProfileAfterUsageLimit({
+      const switchRun = (runId: RunId) =>
+        switchProfileAfterUsageLimit({
+          threadId,
+          runId,
+          resetAt,
+          settings,
+          now: DateTime.toEpochMillis(now),
+        }).pipe(
+          Effect.provideService(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+            getInstance: () => Effect.undefined,
+            listInstances: Effect.succeed(
+              [
+                { instance: providerInstance, usedPercent: 100 },
+                { instance: alternateProviderInstance, usedPercent: 20 },
+              ].map(({ instance, usedPercent }) => ({
+                ...instance,
+                snapshot: {
+                  getSnapshot: Effect.succeed(
+                    profileSnapshot({
+                      instanceId: instance.instanceId,
+                      usedPercent,
+                      resetsAt: resetAt,
+                    }),
+                  ),
+                } as unknown as ProviderInstance["snapshot"],
+              })),
+            ),
+            listUnavailable: Effect.succeed([]),
+            streamChanges: Stream.empty,
+            subscribeChanges: Effect.never,
+          }),
+        );
+      return {
         threadId,
-        runId: source.id,
+        source,
+        queued,
+        now,
         resetAt,
-        settings,
-        now: DateTime.toEpochMillis(now),
-      }).pipe(
-        Effect.provideService(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-          getInstance: () => Effect.undefined,
-          listInstances: Effect.succeed(
-            [
-              { instance: providerInstance, usedPercent: 100 },
-              { instance: alternateProviderInstance, usedPercent: 20 },
-            ].map(({ instance, usedPercent }) => ({
-              ...instance,
-              snapshot: {
-                getSnapshot: Effect.succeed(
-                  profileSnapshot({
-                    instanceId: instance.instanceId,
-                    usedPercent,
-                    resetsAt: resetAt,
-                  }),
-                ),
-              } as unknown as ProviderInstance["snapshot"],
-            })),
-          ),
-          listUnavailable: Effect.succeed([]),
-          streamChanges: Stream.empty,
-          subscribeChanges: Effect.never,
-        }),
-      );
-      return { threadId, source, queued, now, switchProfile };
+        switchRun,
+        switchProfile: switchRun(source.id),
+      };
     });
 
   it.effect(
@@ -7188,6 +7209,79 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       assert.equal(message?.text, text);
       assert.isUndefined(message?.notification);
     }),
+  );
+
+  it.effect(
+    "restarts a usage-limited scheduled fresh run in a new session with its own prompt, once",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const scheduledTaskId = ScheduledTaskId.make("task:profile-switch");
+        const { threadId, source, queued, now, resetAt, switchRun, switchProfile } =
+          yield* seedLimitedThread({ name: "scheduled", stopped: false, scheduledTaskId });
+        assert.isTrue(yield* switchProfile);
+        assert.isTrue(yield* switchProfile);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const restarted = after.runs.filter((run) => run.id !== source.id && run.id !== queued.id);
+        assert.lengthOf(restarted, 1);
+        const [continued] = restarted as [OrchestrationV2Run];
+        assert.equal(continued.providerInstanceId, alternateInstanceId);
+        assert.equal(continued.manualContinuationOfRunId, source.id);
+        assert.isTrue(isScheduledFreshRun(continued, after.turnItems));
+        const message = after.messages.find(
+          (candidate) => candidate.id === `limit-switch:${threadId}:${source.id}`,
+        );
+        assert.equal(message?.text, "Start work.");
+        assert.equal(message?.scheduledTaskId, scheduledTaskId);
+
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("profile-switch:failed:scheduled-again"),
+              type: "run.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...continued, status: "failed", completedAt: now },
+            },
+            {
+              id: EventId.make("profile-switch:error:scheduled-again"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                threadId,
+                runId: continued.id,
+                nodeId: continued.rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                id: TurnItemId.make("profile-switch:error:scheduled-again"),
+                type: "error",
+                ordinal: 1,
+                status: "failed",
+                title: "Usage limit reached",
+                failure: {
+                  class: "usage_limit",
+                  message: "Plan limit reached.",
+                  code: "usageLimitExceeded",
+                  retryable: null,
+                  resetAt,
+                },
+              },
+            },
+          ],
+        });
+        assert.isFalse(yield* switchRun(continued.id));
+        assert.lengthOf(
+          (yield* orchestrator.getThreadProjection(threadId)).runs,
+          after.runs.length,
+        );
+      }),
   );
 
   it.effect("arms the usual recovery when a Stop reached the run before its limit", () =>
