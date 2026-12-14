@@ -1,6 +1,8 @@
 import {
   CommandId,
   MessageId,
+  type ModelSelection,
+  type OrchestrationV2Run,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
@@ -57,7 +59,11 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { selectionWithUsageLeft } from "../orchestration-v2/UsageLimitProfileSwitch.ts";
+import {
+  profileSwitchMessageId,
+  selectionWithUsageLeft,
+  switchProfileAfterUsageLimit,
+} from "../orchestration-v2/UsageLimitProfileSwitch.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -559,22 +565,78 @@ export const layer = Layer.effect(
       },
     );
     const startingSelection = Effect.fn("ScheduledTaskService.startingSelection")(
-      function* (task: ScheduledTask) {
+      function* ({ selection, projectId }: { selection: ModelSelection; projectId: ProjectId }) {
+        const settings = yield* serverSettings.getSettings;
+        if (!settings.autoResumeLimitedThreads) return selection;
         const providers = yield* providerInstances.listInstances.pipe(
           Effect.flatMap((instances) =>
             Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
           ),
         );
-        const settings = yield* serverSettings.getSettings;
         return selectionWithUsageLeft({
-          selection: task.modelSelection,
+          selection,
           providers,
           settings,
-          projectId: task.projectId,
+          projectId,
           now: DateTime.toEpochMillis(yield* DateTime.now),
         });
       },
-      (effect, task) => effect.pipe(Effect.orElseSucceed(() => task.modelSelection)),
+      (effect, { selection }) => effect.pipe(Effect.orElseSucceed(() => selection)),
+    );
+    const boundSelection = Effect.fn("ScheduledTaskService.boundSelection")(
+      function* ({ threadId, projectId }: { threadId: ThreadId; projectId: ProjectId }) {
+        if (!(yield* serverSettings.getSettings).autoResumeLimitedThreads) return undefined;
+        const shell = yield* threadManagement.getThreadShell(threadId);
+        if (shell === null) return undefined;
+        const selection = yield* startingSelection({ selection: shell.modelSelection, projectId });
+        return selection.instanceId === shell.modelSelection.instanceId ? undefined : selection;
+      },
+      (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
+    );
+    const continuedOnAnotherProfile = Effect.fn("ScheduledTaskService.continuedOnAnotherProfile")(
+      function* ({
+        thread,
+        run,
+      }: {
+        thread: { projectId: ProjectId; threadId: ThreadId };
+        run: OrchestrationV2Run;
+      }) {
+        const { turnItems } = yield* threadManagement.getProjectThreadRecords(
+          thread,
+          ["turnItems"],
+          { turnItemRunId: run.id, turnItemTypes: ["error"], turnItemStatuses: ["failed"] },
+        );
+        const failure = latestRootProviderFailure(run, turnItems);
+        if (failure?.class !== "usage_limit" || failure.resetAt == null) return undefined;
+        const settings = yield* serverSettings.getSettings;
+        if (!settings.autoResumeLimitedThreads) return undefined;
+        const switched = yield* switchProfileAfterUsageLimit({
+          threadId: thread.threadId,
+          runId: run.id,
+          resetAt: failure.resetAt,
+          settings,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+          Effect.provideService(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            providerInstances,
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not move a usage-limited scheduled run to another profile", {
+              threadId: thread.threadId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        if (!switched) return undefined;
+        const {
+          runs: [continuation],
+        } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"], {
+          runForMessageId: profileSwitchMessageId({ threadId: thread.threadId, runId: run.id }),
+        });
+        return continuation?.id;
+      },
     );
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
@@ -1068,11 +1130,20 @@ export const layer = Layer.effect(
         scheduledRunMessageId: messageId,
       });
       if (dispatched === undefined) return yield* finished;
-      const { run } = yield* threadManagement.waitForThread({
+      let { run } = yield* threadManagement.waitForThread({
         ...thread,
         runId: dispatched.id,
         timeoutMs: RUN_OUTCOME_WAIT_MS,
       });
+      while (run?.status === "failed") {
+        const continuationId = yield* continuedOnAnotherProfile({ thread, run });
+        if (continuationId === undefined) break;
+        ({ run } = yield* threadManagement.waitForThread({
+          ...thread,
+          runId: continuationId,
+          timeoutMs: RUN_OUTCOME_WAIT_MS,
+        }));
+      }
       if (run === null) return yield* finished;
       if (!ThreadManagementService.isTerminalRunStatus(run.status)) return;
       const clearHeldWarning = () =>
@@ -1110,7 +1181,11 @@ export const layer = Layer.effect(
       );
       // A queued message promoted to a steer cancels its run and joins the active one.
       const dispatchedMessage = messages.find((message) => message.id === messageId);
-      if (run.status === "cancelled" && dispatchedMessage?.runId !== run.id) {
+      if (
+        run.status === "cancelled" &&
+        run.id === dispatched.id &&
+        dispatchedMessage?.runId !== run.id
+      ) {
         if (dispatchedMessage?.runId != null) {
           const cleared = yield* clearHeldWarning();
           if (cleared.length > 0) yield* notifyChanged;
@@ -1346,6 +1421,7 @@ export const layer = Layer.effect(
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
+          modelSelection: ModelSelection | undefined,
         ): ReturnType<typeof threadManagement.sendToThread> =>
           threadManagement
             .sendToThread({
@@ -1356,6 +1432,7 @@ export const layer = Layer.effect(
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
+              ...(modelSelection === undefined ? {} : { modelSelection }),
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
@@ -1371,19 +1448,23 @@ export const layer = Layer.effect(
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : sendBound(threadId, shell.projectId, retries - 1, modelSelection),
                         ),
                       ),
               }),
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
         const result =
-          active.threadId === null
+          boundThreadId === null
             ? yield* Effect.exit(
                 Effect.all([
                   resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
-                  startingSelection(active),
+                  startingSelection({
+                    selection: active.modelSelection,
+                    projectId: active.projectId,
+                  }),
                 ]).pipe(
                   Effect.flatMap(([workspaceStrategy, modelSelection]) =>
                     threadLaunch.launch({
@@ -1412,10 +1493,11 @@ export const layer = Layer.effect(
                 ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
+                boundSelection({ threadId: boundThreadId, projectId: active.projectId }).pipe(
+                  Effect.flatMap((modelSelection) =>
+                    sendBound(boundThreadId, active.projectId, 2, modelSelection),
+                  ),
+                  Effect.as(boundThreadId),
                 ),
               );
 

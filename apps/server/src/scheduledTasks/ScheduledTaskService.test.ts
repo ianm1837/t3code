@@ -581,31 +581,68 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const HELD_OCCURRENCE_ERROR =
+  "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
+
 it.effect.each([
   { status: "failed", error: "Weekly usage limit reached", heldWarning: false },
   { status: "interrupted", error: "The run was stopped.", heldWarning: false },
   { status: "completed", error: null, heldWarning: true },
+  { status: "failed", error: null, heldWarning: true, limit: "switched" },
+  { status: "failed", error: "Weekly usage limit reached", heldWarning: false, limit: "kept" },
 ] as const)("an accepted run that ends $status (held: $heldWarning) records it", (outcome) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:test");
+    const threadId = ThreadId.make("thread:quota");
     const ended = yield* Deferred.make<void>();
     const sent = yield* Ref.make("");
-    const run = { id: "run:2", status: outcome.status, rootNodeId: "node:root" };
+    const run = {
+      id: "run:2",
+      status: outcome.status,
+      rootNodeId: "node:root",
+      ordinal: 2,
+      startedAt: DateTime.makeUnsafe("2026-11-01T07:00:00.000Z"),
+      completedAt: DateTime.makeUnsafe("2026-11-01T07:00:01.000Z"),
+    };
+    const continued = { ...run, id: "run:continued", status: "completed", ordinal: 3 };
+    const switchMessageId = `limit-switch:${threadId}:${run.id}`;
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          providerSnapshotsTest,
+          ServerSettings.layerTest({ autoResumeLimitedThreads: true }),
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            listInstances: Effect.succeed([]),
+          }),
           ManagedPolicy.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
-            getThreadShell: () => Effect.succeed(threadShell(projectId)),
-            getProjectThreadRecords: () =>
+            getThreadShell: () =>
+              Effect.succeed({ ...(threadShell(projectId) as object), modelSelection } as never),
+            getMessagesById: () =>
+              Effect.succeed(
+                new Map(
+                  outcome.limit === "switched" ? [[switchMessageId, { id: switchMessageId }]] : [],
+                ) as never,
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: { projectId, modelSelection, limitRecovery: null },
+                runs: [run],
+                attempts: [],
+                providerTurns: [],
+                turnItems: [],
+              } as never),
+            getProjectThreadRecords: (_thread, _kinds, filter) =>
               Effect.map(
                 Ref.get(sent),
                 (userMessageId) =>
                   ({
-                    runs: [{ ...run, userMessageId }],
+                    runs:
+                      filter?.runForMessageId === switchMessageId
+                        ? [continued]
+                        : [{ ...run, userMessageId }],
                     messages: [
                       {
                         id: userMessageId,
@@ -618,7 +655,13 @@ it.effect.each([
                         status: "failed",
                         runId: "run:2",
                         nodeId: "node:root",
-                        failure: { message: "Weekly usage limit reached" },
+                        updatedAt: run.completedAt,
+                        failure: {
+                          message: "Weekly usage limit reached",
+                          ...("limit" in outcome
+                            ? { class: "usage_limit", resetAt: "2026-11-08T07:00:00.000Z" }
+                            : {}),
+                        },
                       },
                     ],
                   }) as never,
@@ -627,7 +670,7 @@ it.effect.each([
               Deferred.await(ended).pipe(
                 Effect.as({
                   threadId: input.threadId,
-                  run: { ...run, id: input.runId, userMessageId: "" },
+                  run: input.runId === continued.id ? continued : { ...run, userMessageId: "" },
                   timedOut: false,
                 } as never),
               ),
@@ -651,9 +694,9 @@ it.effect.each([
         enabled: true,
         schedule: { type: "interval", everyMs: 60_000 },
         projectId,
-        threadId: ThreadId.make("thread:quota"),
+        threadId,
         workspaceStrategy: { type: "root" },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
       });
@@ -661,12 +704,15 @@ it.effect.each([
       if (outcome.heldWarning) {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
-          last_run_error = 'A previous occurrence is held in the thread queue. Resume or remove it to run this task again.'
+          last_run_error = ${HELD_OCCURRENCE_ERROR}
           WHERE task_id = ${task.id}`;
       }
       const failed = yield* service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-        Stream.filter((current) => current?.lastRunError === outcome.error),
+        Stream.filter(
+          (current) =>
+            current?.lastRunError !== (outcome.heldWarning ? HELD_OCCURRENCE_ERROR : null),
+        ),
         Stream.runHead,
         Effect.forkChild,
       );
@@ -987,6 +1033,7 @@ it.effect.each([
 it.effect("starts a run on another profile while the pinned one is out of usage", () =>
   Effect.gen(function* () {
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const boundThreadId = ThreadId.make("thread:bound-limited");
     const profile = ({ id, usedPercent }: { id: string; usedPercent: number }): ServerProvider => ({
       instanceId: ProviderInstanceId.make(id),
       driver: ProviderDriverKind.make("claudeAgent"),
@@ -1040,7 +1087,21 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
                 Effect.as({ threadId: ThreadId.make("thread:switched") } as never),
               ),
           }),
-          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({
+                ...(threadShell(ProjectId.make("project:test")) as object),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("claudeAgent"),
+                  model: "claude-opus-5-5",
+                },
+              } as never),
+            sendToThread: (input) =>
+              Ref.update(launched, (ids) => [
+                ...ids,
+                `${input.threadId}:${input.modelSelection?.instanceId}`,
+              ]).pipe(Effect.as({} as never)),
+          }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
@@ -1071,8 +1132,23 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
         threadMode: "new_thread",
       } as const);
       const { task } = yield* service.runNow({ id });
+      yield* service.upsert({
+        id: ScheduledTaskId.make("task:bound-limited"),
+        title: "Nightly digest",
+        prompt: "Write the digest",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("project:test"),
+        threadId: boundThreadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: task.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "fresh_session",
+      } as const);
+      yield* service.runNow({ id: ScheduledTaskId.make("task:bound-limited") });
 
-      assert.deepEqual(yield* Ref.get(launched), ["personal"]);
+      assert.deepEqual(yield* Ref.get(launched), ["personal", `${boundThreadId}:personal`]);
       assert.equal(task.modelSelection.instanceId, "claudeAgent");
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
