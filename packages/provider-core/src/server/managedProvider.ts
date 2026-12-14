@@ -627,12 +627,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : restore(
                 checkUsageLimits
                   ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(
-                        Effect.flatMap((requestedNow) =>
-                          applyUsageLimitsProbe(checkUsageLimits).pipe(
-                            Effect.provideService(UsageRefreshRequested, requestedNow),
-                          ),
-                        ),
+                      applyUsageLimitsProbe(checkUsageLimits).pipe(
+                        Effect.provideServiceEffect(UsageRefreshRequested, release),
                       ),
                     )
                   : refreshSemaphore.withPermits(1)(
