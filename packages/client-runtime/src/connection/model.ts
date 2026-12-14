@@ -165,6 +165,7 @@ export interface DirectDpopConnection {
   /** The credential store key. */
   readonly connectionId: string;
   readonly httpBaseUrl: string;
+  readonly tailnetSignIn?: { readonly environmentId: EnvironmentId };
 }
 
 export interface PreparedConnection {

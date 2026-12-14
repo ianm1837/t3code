@@ -1,7 +1,9 @@
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -189,9 +191,40 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
   },
 );
 
+const TAILNET_SIGN_IN_RETRY = Schedule.exponential("2 seconds").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.minutes(5))),
+  ),
+  Schedule.upTo({ duration: Duration.days(1) }),
+);
+
+export const signInToTailnetServers = Effect.fn("connection.signInToTailnetServers")(function* (
+  servers: ReadonlyArray<string>,
+) {
+  const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
+  yield* Effect.forEach(
+    servers,
+    (httpBaseUrl) =>
+      onboarding.registerTailnet({ httpBaseUrl }).pipe(
+        Effect.retry({
+          schedule: TAILNET_SIGN_IN_RETRY,
+          while: (error) => error._tag === "ConnectionTransientError",
+        }),
+        Effect.catch((error) =>
+          Effect.logWarning("Could not sign in to a server over Tailscale.", {
+            httpBaseUrl,
+            error,
+          }),
+        ),
+      ),
+    { concurrency: "unbounded", discard: true },
+  );
+});
+
 export type ConnectionLayerOptions = RpcSession.RpcSessionOptions &
   RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorizationOptions & {
     readonly routeOrder?: ConnectionDriver.RouteOrder;
+    readonly tailnetServers?: ReadonlyArray<string>;
   };
 
 export function layerWithOptions(options: ConnectionLayerOptions) {
@@ -206,6 +239,9 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
   );
   const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
+  const tailnetServers = (options.tailnetServers ?? [])
+    .map((server) => server.trim())
+    .filter((server) => server.length > 0);
   const layerConnectionServices = Layer.mergeAll(
     layerRegistry,
     RelayEnvironmentDiscovery.layer,
@@ -238,6 +274,13 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
         Effect.andThen(adoptDiscoveredEnvironments()),
         Effect.forkScoped,
       );
+      if (tailnetServers.length > 0) {
+        yield* Deferred.await(platformApplied).pipe(
+          Effect.timeoutOption("10 seconds"),
+          Effect.andThen(signInToTailnetServers(tailnetServers)),
+          Effect.forkScoped,
+        );
+      }
     }).pipe(Effect.withSpan("clientRuntime.connection.application.start")),
   );
   const layerServerConfigSubscription = Layer.succeed(RpcSession.ServerConfigSubscription, options);

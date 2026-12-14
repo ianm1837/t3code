@@ -156,21 +156,20 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       });
       return { ...authorized, target } satisfies PreparedConnection;
     }
-    const credential = yield* credentials.get(credentialConnectionId(target.connectionId)).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Effect.fail(credentialMissingError(target.connectionId)),
-          onSome: Effect.succeed,
-        }),
-      ),
-    );
+    const tailnetSignIn = profile.pairedOver === "tailnet";
+    const stored = yield* credentials.get(credentialConnectionId(target.connectionId));
+    if (Option.isNone(stored) && !tailnetSignIn) {
+      return yield* credentialMissingError(target.connectionId);
+    }
+    const credential = Option.getOrUndefined(stored);
     const authorized =
-      credential._tag === "DpopConnectionCredential"
+      credential === undefined || credential._tag === "DpopConnectionCredential"
         ? yield* remote.authorizeDirectDpop({
             expectedEnvironmentId: target.environmentId,
             connectionId: credentialConnectionId(target.connectionId),
             httpBaseUrl: profile.httpBaseUrl,
             wsBaseUrl: profile.wsBaseUrl,
+            ...(tailnetSignIn ? { tailnetSignIn: true } : {}),
           })
         : yield* remote.authorizeBearer({
             expectedEnvironmentId: target.environmentId,
