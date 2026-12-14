@@ -1,0 +1,156 @@
+import * as Result from "effect/Result";
+import { describe, expect, it } from "vite-plus/test";
+
+import { evaluateTailnetSignIn } from "./TailnetSignIn.ts";
+
+const TCP_HEADER =
+  "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+const tcpRow = (uid: number) =>
+  `   0: 0100007F:C738 0100007F:0EBD 01 00000000:00000000 00:00000000 00000000 ${uid} 0 4242 1`;
+
+const base = {
+  config: {
+    logins: ["Alice@Example.com", "josé@example.com"],
+    origins: ["https://other.tail1234.ts.net"],
+    proxyUid: 0,
+  },
+  remoteClientsAllowed: true,
+  platform: "linux" as NodeJS.Platform,
+  connection: {
+    remote: { address: "127.0.0.1", port: 51000 },
+    local: { address: "127.0.0.1", port: 3773 },
+  },
+  tcpTables: [`${TCP_HEADER}\n${tcpRow(0)}`],
+  localAddresses: new Set(["127.0.0.1", "100.64.0.1"]),
+  headers: {
+    "x-forwarded-for": "100.100.1.2",
+    "x-forwarded-host": "host.tail1234.ts.net",
+    "x-forwarded-proto": "https",
+    "tailscale-user-login": "alice@example.com",
+    origin: "https://host.tail1234.ts.net",
+  } as Readonly<Record<string, string | undefined>>,
+};
+
+type Input = Parameters<typeof evaluateTailnetSignIn>[0];
+const withHeaders = (headers: Readonly<Record<string, string | undefined>>): Partial<Input> => ({
+  headers: { ...base.headers, ...headers },
+});
+
+describe("evaluateTailnetSignIn", () => {
+  it.each<{ readonly name: string; readonly input: Partial<Input>; readonly login: string }>([
+    { name: "the server's own origin", input: {}, login: "alice@example.com" },
+    {
+      name: "no Origin header",
+      input: withHeaders({ origin: undefined }),
+      login: "alice@example.com",
+    },
+    {
+      name: "the desktop app origin",
+      input: withHeaders({ origin: "t3code://app" }),
+      login: "alice@example.com",
+    },
+    {
+      name: "a configured extra origin",
+      input: withHeaders({ origin: "https://other.tail1234.ts.net" }),
+      login: "alice@example.com",
+    },
+    {
+      name: "a Q-encoded login and a Tailscale IPv6 address",
+      input: withHeaders({
+        "tailscale-user-login": "=?utf-8?q?jos=C3=A9@example.com?=",
+        "x-forwarded-for": "fd7a:115c:a1e0::1",
+      }),
+      login: "josé@example.com",
+    },
+  ])("signs in with $name", ({ input, login }) => {
+    const result = evaluateTailnetSignIn({ ...base, ...input });
+    expect(Result.isSuccess(result) && result.success.login).toBe(login);
+  });
+
+  it.each<{ readonly name: string; readonly input: Partial<Input>; readonly reason: string }>([
+    { name: "sign-in is not configured", input: { config: undefined }, reason: "disabled" },
+    {
+      name: "the allowlist is empty",
+      input: { config: { ...base.config, logins: [] } },
+      reason: "disabled",
+    },
+    {
+      name: "managed policy keeps remote clients out",
+      input: { remoteClientsAllowed: false },
+      reason: "policy",
+    },
+    {
+      name: "a Cloudflare tunnel carried it",
+      input: withHeaders({ "cf-ray": "1" }),
+      reason: "tunnel",
+    },
+    {
+      name: "the peer is not loopback",
+      input: {
+        connection: {
+          remote: { address: "100.100.1.2", port: 51000 },
+          local: { address: "100.64.0.1", port: 3773 },
+        },
+      },
+      reason: "peer_not_loopback",
+    },
+    {
+      name: "another user's process forged the loopback request",
+      input: { tcpTables: [`${TCP_HEADER}\n${tcpRow(1000)}`] },
+      reason: "proxy_owner",
+    },
+    {
+      name: "the connection's owner cannot be read",
+      input: { tcpTables: [TCP_HEADER] },
+      reason: "proxy_owner",
+    },
+    {
+      name: "the platform cannot name the owner",
+      input: { platform: "darwin" },
+      reason: "proxy_owner",
+    },
+    {
+      name: "X-Forwarded-For names more than one address",
+      input: withHeaders({ "x-forwarded-for": "100.100.1.2, 100.100.1.3" }),
+      reason: "forwarded_for",
+    },
+    {
+      name: "X-Forwarded-For is not a tailnet address",
+      input: withHeaders({ "x-forwarded-for": "192.168.1.5" }),
+      reason: "forwarded_for",
+    },
+    {
+      name: "the server called itself through its own tailnet name",
+      input: withHeaders({ "x-forwarded-for": "100.64.0.1" }),
+      reason: "self_address",
+    },
+    {
+      name: "the login is not allowlisted",
+      input: withHeaders({ "tailscale-user-login": "mallory@example.com" }),
+      reason: "login",
+    },
+    {
+      name: "a tagged device sends no login",
+      input: withHeaders({ "tailscale-user-login": undefined }),
+      reason: "login",
+    },
+    {
+      name: "the login is a malformed encoded word",
+      input: withHeaders({ "tailscale-user-login": "=?utf-8?q?alice=ZZ@example.com?=" }),
+      reason: "login",
+    },
+    {
+      name: "another site's page asked",
+      input: withHeaders({ origin: "https://evil.example" }),
+      reason: "origin",
+    },
+    {
+      name: "a sandboxed page asked",
+      input: withHeaders({ origin: "null" }),
+      reason: "origin",
+    },
+  ])("refuses when $name", ({ input, reason }) => {
+    const result = evaluateTailnetSignIn({ ...base, ...input });
+    expect(Result.isFailure(result) && result.failure).toBe(reason);
+  });
+});

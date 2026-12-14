@@ -173,7 +173,37 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
   return normalizeIpAddress(candidate.socket?.remoteAddress ?? candidate.remoteAddress);
 }
 
-const isLoopbackIpAddress = (address: string): boolean =>
+export function readConnectionEndsFromSource(source: unknown):
+  | {
+      readonly remote: { readonly address: string; readonly port: number };
+      readonly local: { readonly address: string; readonly port: number };
+    }
+  | undefined {
+  if (!source || typeof source !== "object") {
+    return undefined;
+  }
+  const socket = (
+    source as {
+      readonly socket?: {
+        readonly remoteAddress?: string | null;
+        readonly remotePort?: number | null;
+        readonly localAddress?: string | null;
+        readonly localPort?: number | null;
+      };
+    }
+  ).socket;
+  const remoteAddress = normalizeIpAddress(socket?.remoteAddress);
+  const localAddress = normalizeIpAddress(socket?.localAddress);
+  if (!remoteAddress || !localAddress || !socket?.remotePort || !socket.localPort) {
+    return undefined;
+  }
+  return {
+    remote: { address: remoteAddress, port: socket.remotePort },
+    local: { address: localAddress, port: socket.localPort },
+  };
+}
+
+export const isLoopbackIpAddress = (address: string): boolean =>
   (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
 
 // A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
