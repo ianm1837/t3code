@@ -1228,9 +1228,6 @@ export const make = Effect.gen(function* () {
         revocationsAtStart,
         Effect.gen(function* () {
           yield* consumeProof;
-          yield* sessions
-            .revokeByProofKey(proofKeyThumbprint)
-            .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
           return yield* sessions
             .issue({
               method: "dpop-access-token",
