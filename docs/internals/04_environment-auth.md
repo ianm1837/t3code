@@ -20,7 +20,7 @@ login nor a socket handshake authorizes an RPC. Check each method in
   A later ticket request must check a plain HTTP address again first. Only the connect that made
   a check may rely on it, [before the check expires](../../packages/client-runtime/src/connection/driver.ts)
   (`ATTEMPT_CHECK_TTL_MS`) and on the same network.
-  Plain pairings renew in place. CLI and Connect sessions cannot self-renew.
+  Plain pairings and Tailscale sign-ins renew in place. CLI and Connect sessions cannot self-renew.
 - Saving or using a secret reference requires `providers:manage` in addition to the method grant.
   Hide the picker without it. Plain typed answers need only the method grant.
 - Saving project scripts requires both `settings:write` and
@@ -50,6 +50,19 @@ login nor a socket handshake authorizes an RPC. Check each method in
   Consume the reply before side effects. Decline or cancellation always stops the push.
   Where the app asks the person, require their recorded one-use answer for that exact request
   and state. Never accept an adapter's substitute. Without elicitation keep hooks off.
+- **Tailscale sign-in trusts Tailscale Serve's identity headers, not the network.** It is off
+  unless `T3CODE_TAILNET_SIGN_IN` lists logins, and its sessions (subject `tailnet:<login>`) get
+  the administrative grant. [`TailnetSignIn`](../../apps/server/src/auth/TailnetSignIn.ts) accepts
+  the headers only when the loopback connection belongs to the proxy's OS user (root by default),
+  read from `/proc/net/tcp`, so any other platform or an unreadable owner refuses; no Cloudflare
+  mark is present; `X-Forwarded-For` is one tailnet address that is not this machine's own (the
+  server calling its own `ts.net` name); the decoded login is allowlisted; and the `Origin` is
+  absent, this server, the desktop app, or a configured origin. The Origin check matters because
+  the API's wildcard CORS would otherwise let any page a tailnet user opens sign in. Managed
+  policy without remote clients refuses it and revokes its sessions at startup. Every untagged
+  device signed in as an allowlisted login gets in, agents running on those devices included.
+  Revoking a tailnet session does not keep the device out, because it signs in again; remove the
+  device from the tailnet or the login from the allowlist instead.
 
 ### Desktop frontend selection
 
