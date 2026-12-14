@@ -172,6 +172,7 @@ const layerConnection = Layer.mergeAll(
       ...serverConfigOptions,
       directWebSocketHeaders: true,
       pingInterval: "10 seconds",
+      tailnetServers: (process.env.EXPO_PUBLIC_T3_TAILNET_SERVERS ?? "").split(","),
       onInitialConfig: () => markStartupPhase("Initial server config decoded"),
     }),
   ),
