@@ -579,7 +579,7 @@ export function failedProvidersShownElsewhere(
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       if (
         provider.usageLimits?.unavailable?.reason === "probeFailed" &&
-        shownRows.has(nativeRowKey(resolveKey, environmentId, provider))
+        shownRows.has(nativeLimitKeys(resolveKey, environmentId, provider).row)
       ) {
         covered.add(provider);
       }

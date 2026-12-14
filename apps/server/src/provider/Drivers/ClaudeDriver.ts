@@ -390,14 +390,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       },
       Effect.provideService(Digest.Digest, digest),
     );
-    const expiredToken = readLoginToken.pipe(
-      Effect.flatMap((token) =>
-        Clock.currentTimeMillis.pipe(
-          Effect.map((now) =>
-            token !== undefined && !claudeLoginTokenUsable({ token, now }) ? token : undefined,
-          ),
-        ),
-      ),
+    const expiredToken = Effect.zipWith(readLoginToken, Clock.currentTimeMillis, (token, now) =>
+      token !== undefined && !claudeLoginTokenUsable({ token, now }) ? token : undefined,
     );
     const readUsage = Effect.fn("ClaudeDriver.readUsage")(function* ({
       version,

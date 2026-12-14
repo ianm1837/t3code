@@ -2250,7 +2250,10 @@ it.layer(
           // Only a user's refresh lets providers skip their read interval.
           assert.deepStrictEqual(yield* first.takeFreshReads, [false]);
           yield* registry.refreshUsageLimits({ fresh: true });
-          yield* registry.refreshUsageLimits({ instanceId: second.instance.instanceId, fresh: true });
+          yield* registry.refreshUsageLimits({
+            instanceId: second.instance.instanceId,
+            fresh: true,
+          });
           assert.deepStrictEqual(yield* first.takeFreshReads, [true]);
           assert.deepStrictEqual(yield* second.takeFreshReads, [false, true, true]);
 
