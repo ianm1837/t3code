@@ -538,6 +538,90 @@ describe("RemoteEnvironmentAuthorization", () => {
       }),
   );
 
+  it.effect.each([
+    {
+      label: "the host revoked its session",
+      credentials: [
+        [
+          "direct-1",
+          new DpopConnectionCredential({
+            accessToken: "revoked-direct-token",
+            expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+          }),
+        ],
+      ] as const,
+      responses: [
+        Response.json(
+          {
+            _tag: "EnvironmentAuthInvalidError",
+            code: "auth_invalid",
+            reason: "invalid_credential",
+            credentialFailureReason: "session_revoked",
+            traceId: "trace-revoked-ticket",
+          },
+          { status: 401 },
+        ),
+        Response.json(
+          {
+            _tag: "EnvironmentAuthInvalidError",
+            code: "auth_invalid",
+            reason: "invalid_credential",
+            credentialFailureReason: "session_revoked",
+            traceId: "trace-revoked-renewal",
+          },
+          { status: 401 },
+        ),
+      ],
+      paths: ["/api/auth/websocket-ticket/rpc", "/oauth/token"],
+    },
+    { label: "its credential is gone", credentials: [] as const, responses: [], paths: [] },
+  ])("signs a tailnet device in again when $label", ({ credentials, responses, paths }) =>
+    Effect.gen(function* () {
+      const tailnetExchange = (init: RequestInit) => {
+        const fields = new URLSearchParams(
+          init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init.body),
+        );
+        expect(fields.get("subject_token")).toBe(ENVIRONMENT_ID);
+        expect(fields.get("subject_token_type")).toBe(
+          "urn:t3:params:oauth:token-type:tailnet-identity",
+        );
+        expect(fields.get("client_label")).toBe("T3 Code Test");
+        return accessToken("tailnet-token");
+      };
+      const harness = yield* makeHarness({
+        responses: [...responses, tailnetExchange, websocketTicket("tailnet-ticket")],
+        descriptor: DESCRIPTOR,
+        credentials,
+      });
+
+      const [authorized, stored] = yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        const store = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+        const authorized = yield* remote.authorizeDirectDpop({
+          expectedEnvironmentId: ENVIRONMENT_ID,
+          connectionId: "direct-1",
+          httpBaseUrl: ENDPOINT.httpBaseUrl,
+          wsBaseUrl: ENDPOINT.wsBaseUrl,
+          tailnetSignIn: true,
+        });
+        return [authorized, yield* store.get("direct-1")] as const;
+      }).pipe(Effect.provide(harness.layer));
+
+      expect(authorized.socketUrl).toContain("wsTicket=tailnet-ticket");
+      expect(authorized.httpAuthorization).toMatchObject({
+        accessToken: "tailnet-token",
+        directConnection: { tailnetSignIn: { environmentId: ENVIRONMENT_ID } },
+      });
+      expect(Option.getOrThrow(stored)).toMatchObject({ accessToken: "tailnet-token" });
+      expect(harness.fetch.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+        "/.well-known/t3/environment",
+        ...paths,
+        "/oauth/token",
+        "/api/auth/websocket-ticket/rpc",
+      ]);
+    }),
+  );
+
   it.effect("reuses a matching descriptor a check just read, once, while fresh", () =>
     Effect.gen(function* () {
       const descriptor = {

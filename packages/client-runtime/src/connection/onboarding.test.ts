@@ -69,6 +69,8 @@ function layerPairingHttp(
     readonly grantScopes?: ReadonlyArray<AuthEnvironmentScope>;
     readonly exchangeGate?: { readonly reached: () => void; readonly release: Promise<void> };
     readonly accessTokenRenewal?: boolean;
+    readonly tailnetSignIn?: boolean;
+    readonly removed?: ReadonlyArray<EnvironmentId>;
   },
 ) {
   const grantScopes = options?.grantScopes ?? AuthStandardClientScopes;
@@ -97,6 +99,7 @@ function layerPairingHttp(
             repositoryIdentity: true,
             ...(options?.selfUpdate === true ? { serverSelfUpdate: "boot-service" } : {}),
             ...(options?.accessTokenRenewal === true ? { accessTokenRenewal: true } : {}),
+            ...(options?.tailnetSignIn === true ? { tailnetSignIn: true } : {}),
           },
         }),
       );
@@ -185,6 +188,7 @@ function layerPairingOnboarding(
       list: Effect.succeed([]),
       listDisabled: Effect.succeed([]),
       listPinned: Effect.succeed([]),
+      listRemoved: Effect.succeed(options?.removed ?? []),
     }),
     Layer.mock(Persistence.ConnectionRegistrationStore)({
       register: () => Effect.void,
@@ -674,6 +678,87 @@ describe("connection onboarding", () => {
       });
     }),
   );
+});
+
+describe("signing in over Tailscale", () => {
+  const TAILNET_URL = "https://box.tailnet.ts.net";
+  const layerTailnet = (options: {
+    readonly calls: Array<{ readonly url: string; readonly init: RequestInit }>;
+    readonly removed?: ReadonlyArray<EnvironmentId>;
+  }) =>
+    layerPairingOnboarding(
+      { tailnetSignIn: true, ...(options.removed ? { removed: options.removed } : {}) },
+      options.calls,
+    ).pipe(
+      Layer.provide(
+        Layer.succeed(
+          ManagedRelay.ManagedRelayDpopSigner,
+          ManagedRelay.ManagedRelayDpopSigner.of({
+            thumbprint: Effect.succeed("device-key"),
+            createProof: (proof) => Effect.succeed(`proof:${proof.url}`),
+          }),
+        ),
+      ),
+    );
+
+  it.effect("saves the server with a key-bound session and skips it once saved", () => {
+    const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+    return Effect.gen(function* () {
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const onboarding = yield* Onboarding.ConnectionOnboarding;
+
+      expect(yield* onboarding.registerTailnet({ httpBaseUrl: TAILNET_URL })).toEqual(
+        Option.some(PAIRED_ENVIRONMENT_ID),
+      );
+      expect(yield* onboarding.registerTailnet({ httpBaseUrl: `${TAILNET_URL}/` })).toEqual(
+        Option.none(),
+      );
+
+      expect(calls.map((call) => call.url)).toEqual([
+        `${TAILNET_URL}/.well-known/t3/environment`,
+        `${TAILNET_URL}/oauth/token`,
+      ]);
+      const token = calls[1]!;
+      const fields = new URLSearchParams(
+        token.init.body instanceof Uint8Array
+          ? new TextDecoder().decode(token.init.body)
+          : String(token.init.body),
+      );
+      expect(fields.get("subject_token")).toBe(PAIRED_ENVIRONMENT_ID);
+      expect(fields.get("subject_token_type")).toBe(
+        "urn:t3:params:oauth:token-type:tailnet-identity",
+      );
+      expect(new Headers(token.init.headers).get("dpop")).toBe(`proof:${TAILNET_URL}/oauth/token`);
+      const entry = (yield* SubscriptionRef.get(registry.entries)).get(PAIRED_ENVIRONMENT_ID);
+      expect(entry?.profile).toEqual(
+        Option.some(
+          new BearerConnectionProfile({
+            connectionId: `bearer:environment-paired:${TAILNET_URL}`,
+            environmentId: PAIRED_ENVIRONMENT_ID,
+            label: "Paired environment",
+            httpBaseUrl: `${TAILNET_URL}/`,
+            wsBaseUrl: "wss://box.tailnet.ts.net/",
+            pairedOver: "tailnet",
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(layerTailnet({ calls })));
+  });
+
+  it.effect("signs in nowhere for a server this device removed", () => {
+    const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+    return Effect.gen(function* () {
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const onboarding = yield* Onboarding.ConnectionOnboarding;
+
+      expect(yield* onboarding.registerTailnet({ httpBaseUrl: TAILNET_URL })).toEqual(
+        Option.none(),
+      );
+
+      expect(calls.map((call) => call.url)).toEqual([`${TAILNET_URL}/.well-known/t3/environment`]);
+      expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
+    }).pipe(Effect.provide(layerTailnet({ calls, removed: [PAIRED_ENVIRONMENT_ID] })));
+  });
 });
 
 describe("pairing directly over T3 Connect", () => {
