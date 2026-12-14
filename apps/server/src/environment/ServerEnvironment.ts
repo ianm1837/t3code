@@ -25,6 +25,8 @@ import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -194,6 +196,11 @@ export const make = Effect.gen(function* () {
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
+  const policy = yield* ManagedPolicy.ManagedPolicy;
+  const offersTailnetSignIn =
+    serverConfig.tailnetSignIn !== undefined &&
+    hostPlatform === "linux" &&
+    ManagedLimits.allowsRemoteClients(policy);
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();
   // Host label and machine probes spawn OS commands; run them concurrently with startup and join on descriptor reads.
@@ -230,7 +237,7 @@ export const make = Effect.gen(function* () {
       attachmentUploads: true,
       accessTokenRenewal: true,
       sessionKeyPairing: true,
-      ...(serverConfig.tailnetSignIn === undefined ? {} : { tailnetSignIn: true }),
+      ...(offersTailnetSignIn ? { tailnetSignIn: true } : {}),
       questionAttachments: true,
       fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
       pullRequests: true,

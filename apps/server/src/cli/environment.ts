@@ -60,7 +60,11 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
     Effect.provide(
       PeerLinks.layer.pipe(
         Layer.provide(Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig)),
-        Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provide(Layer.mergeAll(ServerSecretStore.layer, ManagedPolicy.layer)),
+          ),
+        ),
         Layer.provide(
           ServerSettings.layer.pipe(
             Layer.provide(
