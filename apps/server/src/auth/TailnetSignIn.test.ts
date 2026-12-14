@@ -1,5 +1,5 @@
-import * as Result from "effect/Result";
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import { evaluateTailnetSignIn } from "./TailnetSignIn.ts";
 
@@ -20,8 +20,10 @@ const base = {
     remote: { address: "127.0.0.1", port: 51000 },
     local: { address: "127.0.0.1", port: 3773 },
   },
-  tcpTables: [`${TCP_HEADER}\n${tcpRow(0)}`],
-  localAddresses: new Set(["127.0.0.1", "100.64.0.1"]),
+  readTcpTables: Effect.succeed([`${TCP_HEADER}\n${tcpRow(0)}`]),
+  readLocalAddresses: Effect.succeed(new Set(["127.0.0.1", "100.64.0.1"])),
+  readServeRoutes: () =>
+    Effect.succeed([{ servePort: 443, mount: "/", host: "host.tail1234.ts.net" }]),
   headers: {
     "x-forwarded-for": "100.100.1.2",
     "x-forwarded-host": "host.tail1234.ts.net",
@@ -37,7 +39,11 @@ const withHeaders = (headers: Readonly<Record<string, string | undefined>>): Par
 });
 
 describe("evaluateTailnetSignIn", () => {
-  it.each<{ readonly name: string; readonly input: Partial<Input>; readonly login: string }>([
+  it.effect.each<{
+    readonly name: string;
+    readonly input: Partial<Input>;
+    readonly login: string;
+  }>([
     { name: "the server's own origin", input: {}, login: "alice@example.com" },
     {
       name: "no Origin header",
@@ -62,12 +68,18 @@ describe("evaluateTailnetSignIn", () => {
       }),
       login: "josé@example.com",
     },
-  ])("signs in with $name", ({ input, login }) => {
-    const result = evaluateTailnetSignIn({ ...base, ...input });
-    expect(Result.isSuccess(result) && result.success.login).toBe(login);
-  });
+  ])("signs in with $name", ({ input, login }) =>
+    Effect.gen(function* () {
+      const identity = yield* evaluateTailnetSignIn({ ...base, ...input });
+      assert.strictEqual(identity.login, login);
+    }),
+  );
 
-  it.each<{ readonly name: string; readonly input: Partial<Input>; readonly reason: string }>([
+  it.effect.each<{
+    readonly name: string;
+    readonly input: Partial<Input>;
+    readonly reason: string;
+  }>([
     { name: "sign-in is not configured", input: { config: undefined }, reason: "disabled" },
     {
       name: "the allowlist is empty",
@@ -96,12 +108,12 @@ describe("evaluateTailnetSignIn", () => {
     },
     {
       name: "another user's process forged the loopback request",
-      input: { tcpTables: [`${TCP_HEADER}\n${tcpRow(1000)}`] },
+      input: { readTcpTables: Effect.succeed([`${TCP_HEADER}\n${tcpRow(1000)}`]) },
       reason: "proxy_owner",
     },
     {
       name: "the connection's owner cannot be read",
-      input: { tcpTables: [TCP_HEADER] },
+      input: { readTcpTables: Effect.succeed([TCP_HEADER]) },
       reason: "proxy_owner",
     },
     {
@@ -149,8 +161,38 @@ describe("evaluateTailnetSignIn", () => {
       input: withHeaders({ origin: "null" }),
       reason: "origin",
     },
-  ])("refuses when $name", ({ input, reason }) => {
-    const result = evaluateTailnetSignIn({ ...base, ...input });
-    expect(Result.isFailure(result) && result.failure).toBe(reason);
-  });
+    {
+      name: "a raw TCP forward reaches this server",
+      input: {
+        readServeRoutes: (target) =>
+          Effect.succeed(target.port === 3773 ? [{ servePort: 8443 }] : []),
+      },
+      reason: "tcp_forward",
+    },
+    {
+      name: "the Serve configuration cannot be read",
+      input: { readServeRoutes: () => Effect.undefined },
+      reason: "serve_status",
+    },
+  ])("refuses when $name", ({ input, reason }) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(evaluateTailnetSignIn({ ...base, ...input }));
+      assert.strictEqual(error.reason, reason);
+    }),
+  );
+
+  it.effect("refuses a request its headers rule out without reading the host", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        evaluateTailnetSignIn({
+          ...base,
+          ...withHeaders({ "tailscale-user-login": "mallory@example.com" }),
+          readTcpTables: Effect.die("read /proc"),
+          readLocalAddresses: Effect.die("read addresses"),
+          readServeRoutes: () => Effect.die("read Serve"),
+        }),
+      );
+      assert.strictEqual(error.reason, "login");
+    }),
+  );
 });
