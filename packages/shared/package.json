@@ -586,6 +586,10 @@
       "types": "./src/hostClassification.ts",
       "import": "./src/hostClassification.ts"
     },
+    "./procNetTcp": {
+      "types": "./src/procNetTcp.ts",
+      "import": "./src/procNetTcp.ts"
+    },
     "./cliRelease": {
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"
