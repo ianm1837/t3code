@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type ProviderInstanceId,
   type RunId,
+  type ScheduledTaskId,
   type ServerProvider,
   type ServerSettings,
   type ThreadId,
@@ -23,30 +24,37 @@ import * as Effect from "effect/Effect";
 
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { isScheduledFreshRun, scheduledRunTaskId } from "./contextBoundary.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 export function profileSwitchPrompt({ from, to }: { from: string; to: string }) {
   return `The ${from} profile hit its usage limit, so this thread now runs on the ${to} profile. Continue all of your work where you left off, including any subagents or background tasks that were running; start again any that did not finish. Nothing else changed, so keep going without stopping to check in or ask for confirmation.`;
 }
 
+export const profileSwitchMessageId = ({ threadId, runId }: { threadId: ThreadId; runId: RunId }) =>
+  MessageId.make(`limit-switch:${threadId}:${runId}`);
+
 export function profileSwitchCommand({
   threadId,
   runId,
   modelSelection,
   text,
+  scheduledTaskId,
 }: {
   threadId: ThreadId;
   runId: RunId;
   modelSelection: ModelSelection;
   text: string;
+  scheduledTaskId?: ScheduledTaskId;
 }) {
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-switch:${threadId}:${runId}`),
-    messageId: MessageId.make(`limit-switch:${threadId}:${runId}`),
+    messageId: profileSwitchMessageId({ threadId, runId }),
     threadId,
     modelSelection,
     manualContinuationOfRunId: runId,
+    ...(scheduledTaskId === undefined ? {} : { scheduledTaskId, freshContext: true }),
     text,
     attachments: [],
     dispatchMode: { type: "start_immediately" },
@@ -193,13 +201,21 @@ export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.s
   settings: ServerSettings;
   now: number;
 }) {
-  if (!(Date.parse(resetAt) - now >= MIN_RESET_WAIT_MS)) return false;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const switched = yield* threads.getMessagesById(threadId, [
+    profileSwitchMessageId({ threadId, runId }),
+  ]);
+  if (switched.size > 0) return true;
+  if (!(Date.parse(resetAt) - now >= MIN_RESET_WAIT_MS)) return false;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const records = yield* threads.getThreadRecords(threadId, ["runs", "attempts", "providerTurns"]);
   const { thread, runs } = records;
   const latest = latestExecutedRun(runs);
-  if (latest?.id !== runId) return false;
+  if (
+    latest?.id !== runId ||
+    (thread.limitRecovery?.runId === runId && thread.limitRecovery.resetAt === resetAt)
+  )
+    return false;
   const providers = yield* registry.listInstances.pipe(
     Effect.flatMap((instances) =>
       Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
@@ -241,17 +257,40 @@ export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.s
     now,
   });
   if (target === null) return false;
+  const modelSelection = { ...thread.modelSelection, instanceId: target.instanceId };
+  const { turnItems: prompts } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunIds: [runId],
+    turnItemTypes: ["user_message"],
+  });
+  const scheduledTaskId = isScheduledFreshRun(latest, prompts)
+    ? scheduledRunTaskId(latest, prompts)
+    : undefined;
+  const prompt = prompts
+    .filter((item) => item.type === "user_message" && item.runId === runId)
+    .toSorted((left, right) => left.ordinal - right.ordinal)[0];
+  const scheduledMessage =
+    scheduledTaskId === undefined || prompt?.type !== "user_message"
+      ? undefined
+      : (yield* threads.getMessagesById(threadId, [prompt.messageId])).get(prompt.messageId);
   const delivered =
     unsentManualContinuationSource({ manualContinuationOfRunId: runId }, records) === undefined;
   yield* threads.dispatch(
-    profileSwitchCommand({
-      threadId,
-      runId,
-      modelSelection: { ...thread.modelSelection, instanceId: target.instanceId },
-      text: delivered
-        ? profileSwitchPrompt({ from: profileName(limited), to: profileName(target) })
-        : "",
-    }),
+    scheduledTaskId !== undefined && scheduledMessage !== undefined
+      ? profileSwitchCommand({
+          threadId,
+          runId,
+          modelSelection,
+          text: scheduledMessage.text,
+          scheduledTaskId,
+        })
+      : profileSwitchCommand({
+          threadId,
+          runId,
+          modelSelection,
+          text: delivered
+            ? profileSwitchPrompt({ from: profileName(limited), to: profileName(target) })
+            : "",
+        }),
   );
   const pinnedQueued = runs.filter(
     (run) => run.status === "queued" && run.modelSelection.instanceId === limited.instanceId,

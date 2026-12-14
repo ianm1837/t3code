@@ -42,7 +42,7 @@ import {
   type CapturedTurn,
   makeCapturingCodexAdapter,
 } from "../../testkit/CapturingCodexAdapter.ts";
-import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import { makeMessage, makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
@@ -1033,6 +1033,14 @@ it.effect.each([
   { status: "interrupted", error: "The run was stopped.", mode: "queue", heldWarning: false },
   { status: "completed", error: null, mode: "queue", heldWarning: false },
   { status: "completed", error: null, mode: "queue", heldWarning: true },
+  { status: "failed", error: null, mode: "queue", heldWarning: true, limit: "switched" },
+  {
+    status: "failed",
+    error: "Weekly usage limit reached",
+    mode: "queue",
+    heldWarning: false,
+    limit: "kept",
+  },
   // Promoted to steer the active run: its own run is cancelled, its message joins run:1.
   {
     status: "cancelled",
@@ -1056,6 +1064,7 @@ it.effect.each([
 
     const layer = makeScheduledTaskServiceLayer({
       sql,
+      settings: { autoResumeLimitedThreads: true },
       adapters: [
         makeCapturingCodexAdapter(capturedTurns, {
           response: "ok",
@@ -1181,8 +1190,35 @@ it.effect.each([
       }
 
       if (outcome.status === "failed") {
+        const switchMessageId = MessageId.make(`limit-switch:${threadId}:${trackedRun.id}`);
+        const continuedRunId = RunId.make("run:continued");
         yield* eventSink.write({
           events: [
+            ...("limit" in outcome && outcome.limit === "switched"
+              ? [
+                  {
+                    id: EventId.make("seed:quota:continued-run"),
+                    type: "run.created" as const,
+                    threadId,
+                    occurredAt: finishAt,
+                    payload: makeRun(threadId, continuedRunId, finishAt, {
+                      ordinal: trackedRun.ordinal + 1,
+                      status: "completed",
+                      userMessageId: switchMessageId,
+                    }),
+                  },
+                  {
+                    id: EventId.make("seed:quota:continued-message"),
+                    type: "message.updated" as const,
+                    threadId,
+                    occurredAt: finishAt,
+                    payload: makeMessage(threadId, switchMessageId, finishAt, {
+                      role: "user",
+                      runId: continuedRunId,
+                    }),
+                  },
+                ]
+              : []),
             {
               id: EventId.make("seed:quota:error-item"),
               type: "turn-item.updated",
@@ -1209,6 +1245,7 @@ it.effect.each([
                   message: "Weekly usage limit reached",
                   code: null,
                   retryable: true,
+                  ...("limit" in outcome ? { resetAt: "2026-11-08T07:00:00.000Z" } : {}),
                 },
               },
             },
@@ -2113,6 +2150,8 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const boundThreadId = ThreadId.make("thread:bound-limited");
+    const projectId = ProjectId.make("project:test");
     const modelSelection = {
       instanceId: ProviderInstanceId.make("claudeAgent"),
       model: "claude-opus-5-5",
@@ -2143,6 +2182,14 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
             Effect.as(makeStubLaunchResult(ThreadId.make("thread:switched"), input)),
           ),
       }),
+      decorateThreadManagement: (real) => ({
+        ...real,
+        sendToThread: (input) =>
+          Ref.update(launched, (ids) => [
+            ...ids,
+            `${input.threadId}:${input.modelSelection?.instanceId}`,
+          ]).pipe(Effect.andThen(real.sendToThread(input))),
+      }),
     });
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
@@ -2153,7 +2200,7 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
         prompt: "Triage new issues",
         enabled: true,
         schedule: { type: "interval", everyMs: 60_000 },
-        projectId: ProjectId.make("project:test"),
+        projectId,
         workspaceStrategy: { type: "root" },
         modelSelection,
         runtimeMode: "full-access",
@@ -2161,8 +2208,24 @@ it.effect("starts a run on another profile while the pinned one is out of usage"
         threadMode: "new_thread",
       } as const);
       const { task } = yield* service.runNow({ id });
+      yield* seedThread(boundThreadId, projectId, { modelSelection });
+      yield* service.upsert({
+        id: ScheduledTaskId.make("task:bound-limited"),
+        title: "Nightly digest",
+        prompt: "Write the digest",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId: boundThreadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: task.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "fresh_session",
+      } as const);
+      yield* service.runNow({ id: ScheduledTaskId.make("task:bound-limited") });
 
-      assert.deepEqual(yield* Ref.get(launched), ["personal"]);
+      assert.deepEqual(yield* Ref.get(launched), ["personal", `${boundThreadId}:personal`]);
       assert.equal(task.modelSelection.instanceId, "claudeAgent");
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

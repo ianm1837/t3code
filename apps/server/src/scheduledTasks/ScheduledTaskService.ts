@@ -39,6 +39,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts/scheduledTask";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -70,7 +71,10 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { selectionWithUsageLeft } from "../orchestration-v2/UsageLimitProfileSwitch.ts";
+import {
+  selectionWithUsageLeft,
+  switchProfileAfterUsageLimit,
+} from "../orchestration-v2/UsageLimitProfileSwitch.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -622,22 +626,66 @@ export const layer = Layer.effect(
       },
     );
     const startingSelection = Effect.fn("ScheduledTaskService.startingSelection")(
-      function* (task: ScheduledTask) {
+      function* ({ selection, projectId }: { selection: ModelSelection; projectId: ProjectId }) {
+        const settings = yield* serverSettings.getSettings;
+        if (!settings.autoResumeLimitedThreads) return selection;
         const providers = yield* providerInstances.listInstances.pipe(
           Effect.flatMap((instances) =>
             Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot),
           ),
         );
-        const settings = yield* serverSettings.getSettings;
         return selectionWithUsageLeft({
-          selection: task.modelSelection,
+          selection,
           providers,
           settings,
-          projectId: task.projectId,
+          projectId,
           now: DateTime.toEpochMillis(yield* DateTime.now),
         });
       },
-      (effect, task) => effect.pipe(Effect.orElseSucceed(() => task.modelSelection)),
+      (effect, { selection }) => effect.pipe(Effect.orElseSucceed(() => selection)),
+    );
+    const boundSelection = Effect.fn("ScheduledTaskService.boundSelection")(
+      function* ({ threadId, projectId }: { threadId: ThreadId; projectId: ProjectId }) {
+        if (!(yield* serverSettings.getSettings).autoResumeLimitedThreads) return undefined;
+        const shell = yield* threadManagement.getThreadShell(threadId);
+        if (shell === null) return undefined;
+        const selection = yield* startingSelection({ selection: shell.modelSelection, projectId });
+        return selection.instanceId === shell.modelSelection.instanceId ? undefined : selection;
+      },
+      (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
+    );
+    const continuedOnAnotherProfile = Effect.fn("ScheduledTaskService.continuedOnAnotherProfile")(
+      function* ({
+        threadId,
+        runId,
+        resetAt,
+      }: {
+        threadId: ThreadId;
+        runId: RunId;
+        resetAt: string;
+      }) {
+        const settings = yield* serverSettings.getSettings;
+        if (!settings.autoResumeLimitedThreads) return false;
+        return yield* switchProfileAfterUsageLimit({
+          threadId,
+          runId,
+          resetAt,
+          settings,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+          Effect.provideService(
+            ProviderInstanceRegistry.ProviderInstanceRegistry,
+            providerInstances,
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not move a usage-limited scheduled run to another profile", {
+              threadId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+      },
     );
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
@@ -1421,6 +1469,19 @@ export const layer = Layer.effect(
           { turnItemRunId: run.id, turnItemTypes: ["error"], turnItemStatuses: ["failed"] },
         );
         const failure = latestRootProviderFailure(run, turnItems);
+        if (
+          run.status === "failed" &&
+          failure?.class === "usage_limit" &&
+          failure.resetAt != null &&
+          (yield* continuedOnAnotherProfile({
+            threadId,
+            runId: run.id,
+            resetAt: failure.resetAt,
+          })) &&
+          followContinuation(run, yield* readRunsFrom(messageRunId)).id !== run.id
+        ) {
+          continue;
+        }
         const error =
           failure?.message ??
           (run.status === "completed"
@@ -1896,6 +1957,7 @@ export const layer = Layer.effect(
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
+          modelSelection: ModelSelection | undefined,
         ): ReturnType<typeof threadManagement.sendToThread> =>
           threadManagement
             .sendToThread({
@@ -1906,6 +1968,7 @@ export const layer = Layer.effect(
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
+              ...(modelSelection === undefined ? {} : { modelSelection }),
               mode: boundMode,
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
@@ -1921,7 +1984,7 @@ export const layer = Layer.effect(
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : sendBound(threadId, shell.projectId, retries - 1, modelSelection),
                         ),
                       ),
               }),
@@ -1933,7 +1996,10 @@ export const layer = Layer.effect(
             ? yield* Effect.exit(
                 Effect.all([
                   resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
-                  startingSelection(active),
+                  startingSelection({
+                    selection: active.modelSelection,
+                    projectId: active.projectId,
+                  }),
                 ]).pipe(
                   Effect.flatMap(([workspaceStrategy, modelSelection]) =>
                     threadLaunch.launch({
@@ -1963,9 +2029,10 @@ export const layer = Layer.effect(
                 ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                boundSelection({ threadId: boundThreadId, projectId: active.projectId }).pipe(
+                  Effect.flatMap((modelSelection) =>
+                    sendBound(boundThreadId, active.projectId, 2, modelSelection),
+                  ),
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
