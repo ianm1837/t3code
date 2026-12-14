@@ -450,6 +450,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("signs a tailnet device in with one renewable DPoP session per key", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const admin = yield* serverAuth.issueSession({ label: "Owner" });
+        const key = makeDpopKey();
+        const signIn = (requestedScopes?: ReadonlyArray<"orchestration:read">) =>
+          serverAuth.exchangeTailnetIdentityForAccessToken({
+            identity: { login: "alice@example.com", ip: "100.100.1.2" },
+            requestedScopes,
+            requestMetadata,
+            proofKeyThumbprint: key.thumbprint,
+            consumeProof: Effect.void,
+          });
+        const tailnetSessions = () =>
+          serverAuth
+            .listClientSessions(admin.sessionId)
+            .pipe(
+              Effect.map((listed) =>
+                listed.filter((session) => session.subject === "tailnet:alice@example.com"),
+              ),
+            );
+
+        const first = yield* signIn();
+        expect(first.token_type).toBe("DPoP");
+        expect(first.expires_in).toBe(60 * 60);
+        expect(first.scope.split(" ").toSorted()).toEqual(
+          [...AuthAdministrativeClientScopes].toSorted(),
+        );
+        const second = yield* signIn(["orchestration:read"]);
+        expect(second.scope).toBe("orchestration:read");
+        const [only] = yield* tailnetSessions();
+        expect(yield* tailnetSessions()).toHaveLength(1);
+        expect(only?.client.ipAddress).toBe("100.100.1.2");
+        expect(only?.sessionId).toBe((yield* sessions.verify(second.access_token)).sessionId);
+
+        yield* TestClock.adjust("2 hours");
+        const renewed = yield* serverAuth.renewAccessToken(
+          second.access_token,
+          key.thumbprint,
+          Effect.void,
+        );
+        expect((yield* sessions.verify(renewed.access_token)).sessionId).toBe(only?.sessionId);
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
     it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

@@ -54,6 +54,7 @@ import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
+import type { TailnetIdentity } from "./TailnetSignIn.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
@@ -101,6 +102,7 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
+const TAILNET_SUBJECT_PREFIX = "tailnet:";
 
 export interface McpClientSession {
   readonly sessionId: AuthSessionId;
@@ -548,6 +550,27 @@ export class EnvironmentAuth extends Context.Service<
       | ServerAuthInvalidRequestError
       | ServerAuthConnectApprovalPendingError
       | ServerAuthInternalError
+    >;
+    readonly exchangeTailnetIdentityForAccessToken: (input: {
+      readonly identity: TailnetIdentity;
+      readonly requestedScopes: ReadonlyArray<AuthEnvironmentScope> | undefined;
+      readonly requestMetadata: AuthClientMetadata;
+      readonly proofKeyThumbprint: string;
+      readonly consumeProof: Effect.Effect<
+        void,
+        ServerAuthInvalidCredentialError | ServerAuthInternalError
+      >;
+    }) => Effect.Effect<
+      AuthAccessTokenResult,
+      ServerAuthInvalidCredentialError | ServerAuthInvalidRequestError | ServerAuthInternalError
+    >;
+    readonly createTailnetBrowserSession: (input: {
+      readonly identity: TailnetIdentity;
+      readonly requestMetadata: AuthClientMetadata;
+      readonly previousSessionToken: string | undefined;
+    }) => Effect.Effect<
+      { readonly response: AuthBrowserSessionResult; readonly sessionToken: string },
+      ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly renewAccessToken: (
       accessToken: string,
@@ -1033,6 +1056,23 @@ export const make = Effect.gen(function* () {
       connectTrustLock.withPermits(1),
     );
 
+  const verifyPreviousBrowserSession = (previousSessionToken: string | undefined) =>
+    previousSessionToken === undefined
+      ? Effect.undefined
+      : sessions.verify(previousSessionToken).pipe(
+          Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.undefined),
+          Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
+        );
+
+  const replacedBrowserSession = (
+    previousSession:
+      | { readonly method: ServerAuthSessionMethod; readonly sessionId: AuthSessionId }
+      | undefined,
+  ) =>
+    previousSession?.method === "browser-session-cookie"
+      ? { replaceSessionId: previousSession.sessionId }
+      : {};
+
   const createBrowserSession: EnvironmentAuth["Service"]["createBrowserSession"] = Effect.fn(
     "EnvironmentAuth.createBrowserSession",
   )(function* (credential, requestMetadata, previousSessionToken) {
@@ -1058,13 +1098,7 @@ export const make = Effect.gen(function* () {
       );
     }
     const revocationsAtStart = yield* Ref.get(otherSessionRevocations);
-    const previousSession =
-      previousSessionToken === undefined
-        ? undefined
-        : yield* sessions.verify(previousSessionToken).pipe(
-            Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
-            Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
-          );
+    const previousSession = yield* verifyPreviousBrowserSession(previousSessionToken);
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
@@ -1075,9 +1109,7 @@ export const make = Effect.gen(function* () {
           method: "browser-session-cookie",
           subject: grant.subject,
           scopes: grant.scopes,
-          ...(previousSession?.method === "browser-session-cookie"
-            ? { replaceSessionId: previousSession.sessionId }
-            : {}),
+          ...replacedBrowserSession(previousSession),
           client: {
             ...requestMetadata,
             ...(grant.label ? { label: grant.label } : {}),
@@ -1192,6 +1224,84 @@ export const make = Effect.gen(function* () {
       );
     return yield* toAccessTokenResult(session);
   });
+
+  const exchangeTailnetIdentityForAccessToken: EnvironmentAuth["Service"]["exchangeTailnetIdentityForAccessToken"] =
+    Effect.fn("EnvironmentAuth.exchangeTailnetIdentityForAccessToken")(function* ({
+      identity,
+      requestedScopes,
+      requestMetadata,
+      proofKeyThumbprint,
+      consumeProof,
+    }) {
+      const scopes =
+        requestedScopes === undefined
+          ? AuthAdministrativeClientScopes
+          : [...new Set(requestedScopes)].filter((scope) =>
+              new Set<AuthEnvironmentScope>(AuthAdministrativeClientScopes).has(scope),
+            );
+      if (scopes.length === 0) {
+        return yield* new ServerAuthScopeNotGrantedError({});
+      }
+      const revocationsAtStart = yield* Ref.get(otherSessionRevocations);
+      const session = yield* issueUnlessOthersRevokedSince(
+        revocationsAtStart,
+        Effect.gen(function* () {
+          yield* consumeProof;
+          yield* sessions
+            .revokeByProofKey(proofKeyThumbprint)
+            .pipe(Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })));
+          return yield* sessions
+            .issue({
+              method: "dpop-access-token",
+              subject: `${TAILNET_SUBJECT_PREFIX}${identity.login}`,
+              scopes,
+              proofKeyThumbprint,
+              ttl: RENEWABLE_ACCESS_TOKEN_TTL,
+              renewalWindow: RENEWABLE_SESSION_WINDOW,
+              client: { ...requestMetadata, ipAddress: identity.ip },
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
+              ),
+            );
+        }),
+      );
+      return yield* toAccessTokenResult(session);
+    });
+
+  const createTailnetBrowserSession: EnvironmentAuth["Service"]["createTailnetBrowserSession"] =
+    Effect.fn("EnvironmentAuth.createTailnetBrowserSession")(function* ({
+      identity,
+      requestMetadata,
+      previousSessionToken,
+    }) {
+      const revocationsAtStart = yield* Ref.get(otherSessionRevocations);
+      const previousSession = yield* verifyPreviousBrowserSession(previousSessionToken);
+      const session = yield* issueUnlessOthersRevokedSince(
+        revocationsAtStart,
+        sessions
+          .issue({
+            method: "browser-session-cookie",
+            subject: `${TAILNET_SUBJECT_PREFIX}${identity.login}`,
+            scopes: AuthAdministrativeClientScopes,
+            ...replacedBrowserSession(previousSession),
+            client: { ...requestMetadata, ipAddress: identity.ip },
+          })
+          .pipe(
+            Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+          ),
+      );
+      return {
+        response: {
+          authenticated: true,
+          ...authScopeResponse(session.scopes),
+          sessionMethod: session.method,
+          expiresAt: DateTime.toUtc(session.expiresAt),
+        } satisfies AuthBrowserSessionResult,
+        sessionToken: session.token,
+      };
+    });
 
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
@@ -1848,6 +1958,8 @@ export const make = Effect.gen(function* () {
     getSessionState,
     createBrowserSession,
     exchangeBootstrapCredentialForAccessToken,
+    exchangeTailnetIdentityForAccessToken,
+    createTailnetBrowserSession,
     renewAccessToken,
     createPairingLink,
     issueConnectCredential,
@@ -1915,6 +2027,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const sessions = (yield* stores.sessions.listActive()).filter(
     (session) =>
       disallowed.has(session.subject) ||
+      (!remoteAllowed && session.subject.startsWith(TAILNET_SUBJECT_PREFIX)) ||
       // The startup link also pairs browsers on this machine; only a device elsewhere goes.
       (!remoteAllowed &&
         session.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT &&
