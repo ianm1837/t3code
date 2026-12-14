@@ -33,6 +33,11 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   a manual step. It never adds a T3 Connect route to an environment saved over another route. The
   catalog records each removal so a removed environment is not saved again; registering it by hand
   or the sign-out cleanup forgets the record.
+- The layer also saves each server in the build's Tailscale sign-in list under the same removal
+  record. A route saved that way (`pairedOver: "tailnet"`) signs in again whenever its credential
+  is missing or the host refuses its renewal, a revoked session included: the host trusts the
+  tailnet identity, so honouring the revoke would only strand the device. A DPoP proof failure
+  still blocks it.
 
 ## HTTP authorization vs. socket lifetime
 

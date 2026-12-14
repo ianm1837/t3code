@@ -62,6 +62,20 @@ Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://ta
 - **Desktop**: Enable **Settings → Sharing & access → Tailscale HTTPS**. In WSL-only mode, sign in to Tailscale on Windows and keep WSL localhost forwarding enabled.
 - **CLI**: Run `t3 serve --tailscale-serve` or `t3 pair --tailscale` (use `--tailscale-serve-port` if 443 is taken; remove with `tailscale serve --https=443 --set-path=/ off`).
 
+### Tailscale sign-in
+
+A Linux host published with Tailscale HTTPS can sign in your own tailnet devices without a pairing code, using the Tailscale login the request comes from. Opening the host's `https://<machine>.<tailnet>.ts.net` address in a browser then goes straight to T3 Code, and the apps sign in again by themselves whenever a session lapses.
+
+Turn it on with environment variables on the host's server, then restart it:
+
+- `T3CODE_TAILNET_SIGN_IN`: the Tailscale logins to sign in, separated by commas (e.g. `you@example.com`). Every device signed in to Tailscale as one of these logins gets full access, including agents running on those devices.
+- `T3CODE_TAILNET_SIGN_IN_ORIGINS` (optional): other web addresses allowed to sign in here, separated by commas. Add the `https://….ts.net` address of each other host whose web app should connect to this one.
+- `T3CODE_TAILNET_PROXY_UID` (optional): the user ID `tailscaled` runs as, if not root.
+
+Apps you build yourself can also add these hosts on their own: set `VITE_T3_TAILNET_SERVERS` (web and desktop) or `EXPO_PUBLIC_T3_TAILNET_SERVERS` (mobile) to the hosts' `https://….ts.net` addresses, separated by commas, when building. Each listed host is added to **Settings → Environments** the first time the app runs. A host you remove there stays removed on that device.
+
+Revoking a Tailscale sign-in in **Settings → Sharing & access** does not keep the device out, because it signs in again. To remove a device's access, remove it from your tailnet, or take its login out of `T3CODE_TAILNET_SIGN_IN` and restart the server, which ends that login's sessions.
+
 ### Balance new threads across machines
 
 On web and desktop with 2+ connected machines, enable **Settings → Environments → Load balancing** (per client) to auto-select a host for new threads in shared projects. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**.
