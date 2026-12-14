@@ -6,11 +6,13 @@ import {
   procNetTcpConnectionOwner,
   type TcpConnectionEnd,
 } from "@t3tools/shared/procNetTcp";
+import { readTailscaleServeRoutesTo, type TailscaleServeRoute } from "@t3tools/tailscale";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 
@@ -30,6 +32,8 @@ const TailnetSignInRefusalReason = Schema.Literals([
   "self_address",
   "login",
   "origin",
+  "serve_status",
+  "tcp_forward",
 ]);
 type TailnetSignInRefusalReason = typeof TailnetSignInRefusalReason.Type;
 
@@ -38,7 +42,7 @@ export interface TailnetIdentity {
   readonly ip: string;
 }
 
-class TailnetSignInRefusedError extends Schema.TaggedError<TailnetSignInRefusedError>()(
+export class TailnetSignInRefusedError extends Schema.TaggedError<TailnetSignInRefusedError>()(
   "TailnetSignInRefusedError",
   { reason: TailnetSignInRefusalReason },
 ) {
@@ -46,6 +50,8 @@ class TailnetSignInRefusedError extends Schema.TaggedError<TailnetSignInRefusedE
     return `Tailnet sign-in was refused (${this.reason}).`;
   }
 }
+
+const SERVE_STATUS_TTL = Duration.seconds(5);
 
 const ENCODED_WORD = /^=\?utf-8\?q\?([^?]*)\?=$/i;
 
@@ -114,14 +120,18 @@ const isAllowedOrigin = ({
   return allowed.has(origin) || allowed.has(toOrigin(origin) ?? "");
 };
 
-export const evaluateTailnetSignIn = ({
+const refuse = (reason: TailnetSignInRefusalReason) =>
+  Effect.fail(new TailnetSignInRefusedError({ reason }));
+
+export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(function* ({
   config,
   remoteClientsAllowed,
   platform,
   connection,
-  tcpTables,
-  localAddresses,
   headers,
+  readTcpTables,
+  readLocalAddresses,
+  readServeRoutes,
 }: {
   readonly config: ServerConfig.TailnetSignInConfig | undefined;
   readonly remoteClientsAllowed: boolean;
@@ -129,26 +139,18 @@ export const evaluateTailnetSignIn = ({
   readonly connection:
     | { readonly remote: TcpConnectionEnd; readonly local: TcpConnectionEnd }
     | undefined;
-  readonly tcpTables: ReadonlyArray<string>;
-  readonly localAddresses: ReadonlySet<string>;
   readonly headers: Readonly<Record<string, string | undefined>>;
-}): Result.Result<TailnetIdentity, TailnetSignInRefusalReason> => {
-  if (config === undefined || config.logins.length === 0) return Result.fail("disabled");
-  if (!remoteClientsAllowed) return Result.fail("policy");
-  if (headers["cf-ray"] !== undefined) return Result.fail("tunnel");
+  readonly readTcpTables: Effect.Effect<ReadonlyArray<string>>;
+  readonly readLocalAddresses: Effect.Effect<ReadonlySet<string>>;
+  readonly readServeRoutes: (
+    target: TcpConnectionEnd,
+  ) => Effect.Effect<ReadonlyArray<TailscaleServeRoute> | undefined>;
+}) {
+  if (config === undefined || config.logins.length === 0) return yield* refuse("disabled");
+  if (!remoteClientsAllowed) return yield* refuse("policy");
+  if (headers["cf-ray"] !== undefined) return yield* refuse("tunnel");
   if (connection === undefined || !isLoopbackIpAddress(connection.remote.address)) {
-    return Result.fail("peer_not_loopback");
-  }
-  const proxyOwner =
-    platform === "linux"
-      ? procNetTcpConnectionOwner({
-          tables: tcpTables,
-          client: connection.remote,
-          listener: connection.local,
-        })
-      : undefined;
-  if (proxyOwner === undefined || proxyOwner !== config.proxyUid) {
-    return Result.fail("proxy_owner");
+    return yield* refuse("peer_not_loopback");
   }
   const forwardedFor = headers["x-forwarded-for"]?.trim().toLowerCase();
   if (
@@ -156,17 +158,31 @@ export const evaluateTailnetSignIn = ({
     NodeNet.isIP(forwardedFor) === 0 ||
     !(isTailnetHost(forwardedFor) || isSharedAddressSpaceHost(forwardedFor))
   ) {
-    return Result.fail("forwarded_for");
+    return yield* refuse("forwarded_for");
   }
-  const ownAddresses = new Set([...localAddresses].map((address) => address.toLowerCase()));
-  if (ownAddresses.has(forwardedFor)) return Result.fail("self_address");
   const login = decodeTailscaleUserLogin(headers["tailscale-user-login"])?.toLowerCase();
   if (login === undefined || !config.logins.some((allowed) => allowed.toLowerCase() === login)) {
-    return Result.fail("login");
+    return yield* refuse("login");
   }
-  if (!isAllowedOrigin({ headers, extraOrigins: config.origins })) return Result.fail("origin");
-  return Result.succeed({ login, ip: forwardedFor });
-};
+  if (!isAllowedOrigin({ headers, extraOrigins: config.origins })) return yield* refuse("origin");
+  if (platform !== "linux") return yield* refuse("proxy_owner");
+  const proxyOwner = procNetTcpConnectionOwner({
+    tables: yield* readTcpTables,
+    client: connection.remote,
+    listener: connection.local,
+  });
+  if (proxyOwner === undefined || proxyOwner !== config.proxyUid) {
+    return yield* refuse("proxy_owner");
+  }
+  const ownAddresses = new Set(
+    [...(yield* readLocalAddresses)].map((address) => address.toLowerCase()),
+  );
+  if (ownAddresses.has(forwardedFor)) return yield* refuse("self_address");
+  const routes = yield* readServeRoutes(connection.local);
+  if (routes === undefined) return yield* refuse("serve_status");
+  if (routes.some((route) => route.mount === undefined)) return yield* refuse("tcp_forward");
+  return { login, ip: forwardedFor } satisfies TailnetIdentity;
+});
 
 export class TailnetSignIn extends Context.Service<
   TailnetSignIn,
@@ -183,33 +199,40 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const addresses = yield* HostProcess.Addresses;
-
-  const authorize = Effect.fn("TailnetSignIn.authorize")(function* (
-    request: HttpServerRequest.HttpServerRequest,
-  ) {
-    const enabled = config.tailnetSignIn !== undefined;
-    const tcpTables =
-      enabled && platform === "linux"
-        ? yield* Effect.forEach(PROC_NET_TCP_TABLES, (path) =>
-            fileSystem.readFileString(path).pipe(Effect.orElseSucceed(() => "")),
-          )
-        : [];
-    const localAddresses = enabled ? yield* addresses : new Set<string>();
-    const decision = evaluateTailnetSignIn({
-      config: config.tailnetSignIn,
-      remoteClientsAllowed: ManagedLimits.allowsRemoteClients(policy),
-      platform,
-      connection: readConnectionEndsFromSource(request.source),
-      tcpTables,
-      localAddresses,
-      headers: request.headers,
-    });
-    if (Result.isFailure(decision)) {
-      yield* Effect.logWarning("Refused a tailnet sign-in.", { reason: decision.failure });
-      return yield* new TailnetSignInRefusedError({ reason: decision.failure });
-    }
-    return decision.success;
+  const serveRoutes = yield* Cache.make({
+    capacity: 8,
+    timeToLive: SERVE_STATUS_TTL,
+    lookup: (key: string) => {
+      const separator = key.lastIndexOf(":");
+      return readTailscaleServeRoutesTo({
+        host: key.slice(0, separator),
+        port: Number(key.slice(separator + 1)),
+      });
+    },
   });
+
+  const authorize = Effect.fn("TailnetSignIn.authorize")(
+    function* (request: HttpServerRequest.HttpServerRequest) {
+      return yield* evaluateTailnetSignIn({
+        config: config.tailnetSignIn,
+        remoteClientsAllowed: ManagedLimits.allowsRemoteClients(policy),
+        platform,
+        connection: readConnectionEndsFromSource(request.source),
+        headers: request.headers,
+        readTcpTables: Effect.forEach(PROC_NET_TCP_TABLES, (path) =>
+          fileSystem.readFileString(path).pipe(Effect.orElseSucceed(() => "")),
+        ),
+        readLocalAddresses: addresses,
+        readServeRoutes: (target) =>
+          Cache.get(serveRoutes, `${target.address}:${target.port}`).pipe(
+            Effect.orElseSucceed(() => undefined),
+          ),
+      });
+    },
+    Effect.tapError((error) =>
+      Effect.logWarning("Refused a tailnet sign-in.", { reason: error.reason }),
+    ),
+  );
 
   return TailnetSignIn.of({ authorize });
 });
