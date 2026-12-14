@@ -1950,6 +1950,10 @@ export const make = Effect.gen(function* () {
     sessions,
     pairingLinks: bootstrapCredentials,
   });
+  yield* revokeTailnetSessionsOutsideAllowlist({
+    sessions,
+    logins: config.tailnetSignIn?.logins ?? [],
+  });
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {
@@ -2048,6 +2052,30 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
     yield* Effect.logInfo("Revoked clients the managed policy does not allow.", {
       sessions: sessions.length,
       pairingLinks: links.length,
+    });
+  }
+});
+
+const revokeTailnetSessionsOutsideAllowlist = Effect.fn(
+  "EnvironmentAuth.revokeTailnetSessionsOutsideAllowlist",
+)(function* ({
+  sessions,
+  logins,
+}: {
+  readonly sessions: SessionStore.SessionStore["Service"];
+  readonly logins: ReadonlyArray<string>;
+}) {
+  const allowed = new Set(logins.map((login) => `${TAILNET_SUBJECT_PREFIX}${login.toLowerCase()}`));
+  const revoked = (yield* sessions.listActive()).filter(
+    (session) =>
+      session.subject.startsWith(TAILNET_SUBJECT_PREFIX) && !allowed.has(session.subject),
+  );
+  yield* Effect.forEach(revoked, (session) => sessions.revoke(session.sessionId), {
+    discard: true,
+  });
+  if (revoked.length > 0) {
+    yield* Effect.logInfo("Revoked tailnet sessions of logins no longer allowed.", {
+      sessions: revoked.length,
     });
   }
 });
