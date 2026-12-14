@@ -188,6 +188,49 @@ export function selectionWithUsageLeft({
   return target === null ? selection : { ...selection, instanceId: target.instanceId };
 }
 
+export const scheduledFreshRestart = Effect.fn("UsageLimitProfileSwitch.scheduledFreshRestart")(
+  function* ({
+    threadId,
+    runId,
+    instanceId,
+  }: {
+    threadId: ThreadId;
+    runId: RunId;
+    instanceId?: ProviderInstanceId;
+  }) {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const {
+      thread,
+      runs: [run],
+      turnItems: prompts,
+    } = yield* threads.getThreadRecords(threadId, ["runs", "turnItems"], {
+      runIds: [runId],
+      turnItemRunIds: [runId],
+      turnItemTypes: ["user_message"],
+    });
+    if (run?.id !== runId || !isScheduledFreshRun(run, prompts)) return null;
+    const scheduledTaskId = scheduledRunTaskId(run, prompts);
+    const prompt = prompts
+      .filter((item) => item.type === "user_message" && item.runId === runId)
+      .toSorted((left, right) => left.ordinal - right.ordinal)[0];
+    if (scheduledTaskId === undefined || prompt?.type !== "user_message") return null;
+    const message = (yield* threads.getMessagesById(threadId, [prompt.messageId])).get(
+      prompt.messageId,
+    );
+    if (message === undefined) return null;
+    return profileSwitchCommand({
+      threadId,
+      runId,
+      modelSelection: {
+        ...thread.modelSelection,
+        instanceId: instanceId ?? thread.modelSelection.instanceId,
+      },
+      text: message.text,
+      scheduledTaskId,
+    });
+  },
+);
+
 export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.switch")(function* ({
   threadId,
   runId,
@@ -257,40 +300,18 @@ export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.s
     now,
   });
   if (target === null) return false;
-  const modelSelection = { ...thread.modelSelection, instanceId: target.instanceId };
-  const { turnItems: prompts } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
-    turnItemRunIds: [runId],
-    turnItemTypes: ["user_message"],
-  });
-  const scheduledTaskId = isScheduledFreshRun(latest, prompts)
-    ? scheduledRunTaskId(latest, prompts)
-    : undefined;
-  const prompt = prompts
-    .filter((item) => item.type === "user_message" && item.runId === runId)
-    .toSorted((left, right) => left.ordinal - right.ordinal)[0];
-  const scheduledMessage =
-    scheduledTaskId === undefined || prompt?.type !== "user_message"
-      ? undefined
-      : (yield* threads.getMessagesById(threadId, [prompt.messageId])).get(prompt.messageId);
   const delivered =
     unsentManualContinuationSource({ manualContinuationOfRunId: runId }, records) === undefined;
   yield* threads.dispatch(
-    scheduledTaskId !== undefined && scheduledMessage !== undefined
-      ? profileSwitchCommand({
-          threadId,
-          runId,
-          modelSelection,
-          text: scheduledMessage.text,
-          scheduledTaskId,
-        })
-      : profileSwitchCommand({
-          threadId,
-          runId,
-          modelSelection,
-          text: delivered
-            ? profileSwitchPrompt({ from: profileName(limited), to: profileName(target) })
-            : "",
-        }),
+    (yield* scheduledFreshRestart({ threadId, runId, instanceId: target.instanceId })) ??
+      profileSwitchCommand({
+        threadId,
+        runId,
+        modelSelection: { ...thread.modelSelection, instanceId: target.instanceId },
+        text: delivered
+          ? profileSwitchPrompt({ from: profileName(limited), to: profileName(target) })
+          : "",
+      }),
   );
   const pinnedQueued = runs.filter(
     (run) => run.status === "queued" && run.modelSelection.instanceId === limited.instanceId,
