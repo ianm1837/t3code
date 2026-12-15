@@ -9,6 +9,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { type LimitsAutoRefreshState, nextLimitsAutoRefresh } from "./useLimitsRefresh.logic";
 
 export function useLimitsRefresh({
   active,
@@ -63,21 +64,17 @@ export function useLimitsRefresh({
       if (!AsyncResult.isSuccess(result)) throw Cause.squash(result.cause);
     });
   const connectedKey = environmentIdsKey(connected);
-  const openedRef = useRef(false);
-  const refreshedKeyRef = useRef("");
-  const autoRefreshLimits = useEffectEvent(() => {
-    const opening = !openedRef.current;
-    openedRef.current = true;
-    if (opening || refreshedKeyRef.current !== connectedKey) {
-      void refreshLimits({ read: opening, automatic: true });
-    }
-    refreshedKeyRef.current = connectedKey;
-  });
+  const autoRefreshRef = useRef<LimitsAutoRefreshState>({ opened: false, refreshedKey: "" });
+  const autoRefreshLimits = useEffectEvent(
+    (input: { readonly active: boolean; readonly connectedKey: string }) => {
+      const next = nextLimitsAutoRefresh({ state: autoRefreshRef.current, ...input });
+      autoRefreshRef.current = next.state;
+      if (next.read !== undefined) void refreshLimits({ read: next.read, automatic: true });
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when Limits opens or the connected environment set changes
   useEffect(() => {
-    if (!active) openedRef.current = false;
-    if (!connectedKey) refreshedKeyRef.current = "";
-    if (active && connectedKey) autoRefreshLimits();
+    autoRefreshLimits({ active, connectedKey });
   }, [active, connectedKey]);
   return () => refreshLimits({ read: true, automatic: false });
 }
