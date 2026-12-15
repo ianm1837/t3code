@@ -18,9 +18,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import * as SessionStore from "../auth/SessionStore.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as AgentActivityPush from "./AgentActivityPush.ts";
 import { APNS_PROVIDER_KEY_SECRET, encodeApnsProviderKey } from "./apnsProviderKey.ts";
 import * as ApnsSender from "./ApnsSender.ts";
@@ -97,15 +95,16 @@ const makeHarness = Effect.fnUntraced(function* (input: {
         return input.respond(request.path.slice("/3/device/".length));
       }),
   });
-  const layer = Layer.mergeAll(PushDeviceRegistry.layer, ApnsSender.layer).pipe(
+  const layerRegistry = Layer.effect(
+    PushDeviceRegistry.PushDeviceRegistry,
+    PushDeviceRegistry.makeWithSessions({
+      listActive: () => Effect.sync(() => [...activeSessions].map(clientSession)),
+    }),
+  );
+  const layer = Layer.mergeAll(layerRegistry, ApnsSender.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         Layer.succeed(ServerSecretStore.ServerSecretStore, secrets),
-        Layer.mock(SessionStore.SessionStore)({
-          cookieName: "push-test",
-          legacyCookieName: undefined,
-          listActive: () => Effect.sync(() => [...activeSessions].map(clientSession)),
-        }),
         Layer.succeed(ApnsTransport.ApnsTransport, transport),
         NodeCrypto.layer,
       ),
@@ -252,33 +251,28 @@ describe("AgentActivityPush APNs sink", () => {
       for (const threadId of [removed, archived, live]) {
         yield* harness.registry.setThreadLevel({ threadId, level: "off" });
       }
-      const prune = yield* AgentActivityPush.makeThreadLevelPruning.pipe(
-        Effect.provideService(PushDeviceRegistry.PushDeviceRegistry, harness.registry),
-        Effect.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (threadId) =>
-              Effect.succeed(
-                threadId === removed
-                  ? null
-                  : {
-                      ...liveThreadShell(threadId),
-                      archivedAt: threadId === archived ? DateTime.makeUnsafe(NOW) : null,
-                    },
-              ),
-            streamDomainEvents: Stream.make({
-              id: EventId.make("event:thread-live:deleted"),
-              type: "thread.deleted",
-              threadId: live,
-              occurredAt: DateTime.makeUnsafe(NOW),
-              payload: {
-                ...liveThreadShell(live),
-                lastVisitedAt: null,
-                deletedAt: DateTime.makeUnsafe(NOW),
-              },
-            }),
-          }),
-        ),
-      );
+      const prune = yield* AgentActivityPush.makeThreadLevelPruning({
+        getThreadShell: (threadId) =>
+          Effect.succeed(
+            threadId === removed
+              ? null
+              : {
+                  ...liveThreadShell(threadId),
+                  archivedAt: threadId === archived ? DateTime.makeUnsafe(NOW) : null,
+                },
+          ),
+        streamDomainEvents: Stream.make({
+          id: EventId.make("event:thread-live:deleted"),
+          type: "thread.deleted",
+          threadId: live,
+          occurredAt: DateTime.makeUnsafe(NOW),
+          payload: {
+            ...liveThreadShell(live),
+            lastVisitedAt: null,
+            deletedAt: DateTime.makeUnsafe(NOW),
+          },
+        }),
+      }).pipe(Effect.provideService(PushDeviceRegistry.PushDeviceRegistry, harness.registry));
 
       yield* prune;
 
