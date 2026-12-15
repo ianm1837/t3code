@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -32,6 +33,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -454,53 +456,96 @@ describe("limitRecoveryCommand arming", () => {
 it.effect("disarms auto-resume once its resume was refused for good", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(nowMs);
-    const dispatched =
-      yield* Queue.unbounded<
-        Parameters<ThreadManagement.ThreadManagementServiceShape["dispatch"]>[0]
-      >();
-    const candidate = failedThread(6 * HOUR_MS, HOUR_MS);
-    const limitRecovery = {
-      runId: candidate.latestRunId!,
-      resetAt: candidate.usageLimitResetAt!,
-      autoResume: true,
-    };
-    const layer = UsageLimitRecoveryWorker.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Scheduler.layer,
-          Layer.mock(ProjectionStore.ProjectionStoreV2)({
-            getLimitRecoveryCandidates: () => Effect.succeed([{ ...candidate, limitRecovery }]),
-            getLimitRecoveryWakeAt: () => Effect.succeed(null),
-          }),
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            dispatch: (command) =>
-              command.type === "message.dispatch"
-                ? Effect.fail(
-                    new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      detail: "Send a message without /clear to apply the merged context first.",
-                    }),
-                  )
-                : Queue.offer(dispatched, command).pipe(Effect.as({} as never)),
-          }),
-          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
-          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
-          Layer.mock(ServerSettings.ServerSettingsService)({
-            getSettings: Effect.succeed({
-              autoResumeLimitedThreads: true,
-              snoozeLimitedThreads: false,
-            } as never),
-            streamChanges: Stream.never,
-          }),
-        ),
+    const settings = { autoResumeLimitedThreads: true, snoozeLimitedThreads: false };
+    const databaseLayer = SqlitePersistence.layerMemory;
+    const baseRuntime = Layer.merge(
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "usage-limit-recovery-refused" },
+        ProviderAdapterRegistry.layerFromAdapters([]),
+        { databaseLayer, runEffectWorker: false, settings },
+      ),
+      CommandReceiptStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(databaseLayer),
       ),
     );
+    const sweeps = new Map<string, Effect.Effect<void>>();
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.succeed(Scheduler.Scheduler, {
+          register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+            Effect.gen(function* () {
+              const context = yield* Effect.context<R>();
+              sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest(settings)),
+      Layer.provide(ProviderInstanceRegistry.layerEmpty),
+      Layer.provideMerge(baseRuntime),
+    );
+
     yield* Effect.gen(function* () {
-      const command = yield* Queue.take(dispatched);
-      assert.equal(command.type, "thread.metadata.update");
-      if (command.type !== "thread.metadata.update") return;
-      assert.deepEqual(command.limitRecovery, {
+      const sink = yield* EventSink.EventSinkV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:limit-refused");
+      const runId = RunId.make("run:limit-refused");
+      const failedAt = DateTime.makeUnsafe(nowMs - 6 * HOUR_MS);
+      const resetMs = nowMs - HOUR_MS;
+      const resetAt = DateTime.formatIso(DateTime.makeUnsafe(resetMs));
+      const limitRecovery = { runId, resetAt, autoResume: true };
+      yield* sink.write({
+        events: [
+          threadCreatedEvent(
+            "event:limit-refused:thread",
+            makeThread(threadId, failedAt, { limitRecovery }),
+          ),
+          runEvent(
+            "event:limit-refused:run",
+            "run.created",
+            makeRun(threadId, runId, failedAt, { status: "failed", completedAt: failedAt }),
+          ),
+          turnItemUpdatedEvent("event:limit-refused:error", {
+            id: TurnItemId.make("item:limit-refused:error"),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: null,
+            startedAt: failedAt,
+            completedAt: failedAt,
+            updatedAt: failedAt,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Claude usage limit reached.",
+              code: null,
+              retryable: null,
+              resetAt,
+            },
+          }),
+        ],
+      });
+      yield* receipts.upsert({
+        commandId: CommandId.make(`limit-resume:${threadId}:${runId}:${resetMs}:legacy`),
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: failedAt,
+        resultSequence: 0,
+        status: "rejected",
+        error: "Send a message without /clear to apply the merged context first.",
+      });
+
+      yield* sweeps.get("usage-limit-recovery")!;
+
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepInclude(thread.limitRecovery, {
         ...limitRecovery,
         autoResume: false,
         snooze: false,
