@@ -614,7 +614,10 @@ const makeRelaySink = Effect.gen(function* () {
   return sink;
 });
 
-export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make")(function* <Target, E>({
+export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make")(function* <
+  Target,
+  E,
+>({
   sink,
   threads,
   projects,
