@@ -10570,6 +10570,8 @@
   ],
   "ae26cde57e70ff51": [["source"], " : aucun compte signalé."],
   "b8b564f4038a8c82": [["days"], " j ", ["hours"], " h"],
+  "3d573847f4aeae85": "à l’instant",
+  "dbedd03d8fcfb5a6": ["il y a ", ["duration"]],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restants · expire dans ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restants"],
   "f9caec72d5132aad": "Utiliser",
@@ -13428,6 +13430,7 @@
       }
     ]
   ],
+  "b3a6229626fc94e6": ["Relevé ", ["age"]],
   "d0fa717d49d42313": "Masquer l’e-mail du compte",
   "9028c87074e02483": "Afficher l’e-mail du compte",
   "ef6f24ec951d5f6b": [

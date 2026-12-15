@@ -10561,6 +10561,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": Keine Konten gemeldet."],
   "b8b564f4038a8c82": [["days"], " T. ", ["hours"], " Std."],
+  "3d573847f4aeae85": "gerade eben",
+  "dbedd03d8fcfb5a6": ["vor ", ["duration"]],
   "f721d8b0131c9d36": [["label"], " · noch ", ["count"], " · läuft ab in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · noch ", ["count"]],
   "f9caec72d5132aad": "Einlösen",
@@ -13425,6 +13427,7 @@
       }
     ]
   ],
+  "b3a6229626fc94e6": ["Stand: ", ["age"]],
   "d0fa717d49d42313": "Konto-E-Mail ausblenden",
   "9028c87074e02483": "Konto-E-Mail anzeigen",
   "ef6f24ec951d5f6b": [

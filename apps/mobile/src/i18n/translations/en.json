@@ -10347,6 +10347,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": No accounts reported."],
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
+  "3d573847f4aeae85": "just now",
+  "dbedd03d8fcfb5a6": [["duration"], " ago"],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " left · expires in ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " left"],
   "f9caec72d5132aad": "Use",
@@ -13162,6 +13164,7 @@
       }
     ]
   ],
+  "b3a6229626fc94e6": ["As of ", ["age"]],
   "d0fa717d49d42313": "Hide account email",
   "9028c87074e02483": "Reveal account email",
   "ef6f24ec951d5f6b": [

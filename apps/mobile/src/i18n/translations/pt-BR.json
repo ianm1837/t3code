@@ -10523,6 +10523,8 @@
   ],
   "ae26cde57e70ff51": [["source"], ": nenhuma conta informada."],
   "b8b564f4038a8c82": [["days"], "d ", ["hours"], "h"],
+  "3d573847f4aeae85": "agora mesmo",
+  "dbedd03d8fcfb5a6": ["há ", ["duration"]],
   "f721d8b0131c9d36": [["label"], " · ", ["count"], " restantes · expira em ", ["expires"]],
   "14ee7ef93475b6cf": [["label"], " · ", ["count"], " restantes"],
   "f9caec72d5132aad": "Usar",
@@ -13379,6 +13381,7 @@
       }
     ]
   ],
+  "b3a6229626fc94e6": ["Leitura ", ["age"]],
   "d0fa717d49d42313": "Ocultar e-mail da conta",
   "9028c87074e02483": "Mostrar e-mail da conta",
   "ef6f24ec951d5f6b": [

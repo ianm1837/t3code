@@ -143,6 +143,25 @@ export function formatDuration(ms: number, resolve: M = mSource): string {
   return resolve(msg`${{ minutes: remaining > 0 ? Math.max(1, minutes) : 0 }}m`);
 }
 
+export function formatReadingAge({
+  checkedAt,
+  now,
+  resolve = mSource,
+}: {
+  readonly checkedAt: string;
+  readonly now: number;
+  readonly resolve?: M;
+}): string | null {
+  const at = Date.parse(checkedAt);
+  if (!Number.isFinite(at)) return null;
+  if (now - at < MINUTE) return resolve(msg({ context: "when limits were read" })`just now`);
+  return resolve(
+    msg({
+      context: "when limits were read",
+    })`${{ duration: formatDuration(now - at, resolve) }} ago`,
+  );
+}
+
 /** @public */
 export function resetCreditChoices(
   credits: ServerProviderResetCredits,

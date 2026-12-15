@@ -4,6 +4,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isStaleReading,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -16,7 +17,13 @@ import {
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { AlertTriangleIcon, ExternalLinkIcon, InfoIcon, TicketIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ClockAlertIcon,
+  ExternalLinkIcon,
+  InfoIcon,
+  TicketIcon,
+} from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -29,6 +36,7 @@ import {
 } from "react";
 
 import { ensureLocalApi } from "../../localApi";
+import type { MessageResolver } from "../../i18n/messages";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -45,9 +53,23 @@ import {
   collectLimitNotices,
   cursorUsageWindowDetails,
   formatDuration,
+  formatReadingAge,
   formatResetsIn,
   resetCreditChoices,
 } from "@t3tools/shared/usageLimitsCopy";
+
+function staleReadingAge({
+  account,
+  now,
+  resolve,
+}: {
+  readonly account: LimitAccount;
+  readonly now: number;
+  readonly resolve: MessageResolver;
+}) {
+  const { checkedAt } = account.limits;
+  return isStaleReading({ checkedAt, now }) ? formatReadingAge({ checkedAt, now, resolve }) : null;
+}
 
 export function accountInitials(email: string): string {
   const [local = "", domain = ""] = email.split("@");
@@ -166,6 +188,8 @@ function SegmentPopover({
     redeem && account.redeem && account.limits.resetCredits?.availableCount
       ? resetCreditChoices(account.limits.resetCredits, account.redeem.input, now, true, m)
       : [];
+  const { checkedAt } = account.limits;
+  const readingAge = formatReadingAge({ checkedAt, now, resolve: m });
   return (
     <div className="flex w-72 max-w-[calc(100vw-3rem)] flex-col gap-2.5 text-xs">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -183,6 +207,16 @@ function SegmentPopover({
             hideTooltip={gt`Click to hide email`}
             className="w-fit"
           />
+        ) : null}
+        {readingAge ? (
+          <span className="inline-flex items-center gap-1 text-muted-foreground">
+            {isStaleReading({ checkedAt, now }) ? (
+              <ClockAlertIcon aria-hidden className="size-3 shrink-0" />
+            ) : null}
+            {gt({ context: "how long ago the usage reading was taken" })`As of ${{
+              age: readingAge,
+            }}`}
+          </span>
         ) : null}
       </div>
       <dl className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
@@ -394,6 +428,7 @@ function SegmentTriggers({
   const resetsIn = formatResetsIn(window, now, m);
   const refillIn = formatResetsIn(window, now, m, "refill");
   const credits = account.limits.resetCredits?.availableCount ?? 0;
+  const age = staleReadingAge({ account, now, resolve: m });
   const gt = useGT();
   const name =
     account.displayName ?? (account.email ? accountInitials(account.email) : account.driver);
@@ -403,6 +438,7 @@ function SegmentTriggers({
       : gt`${{ name }}: ${{ remaining }}% left`,
     resetsIn,
     timeLeft === null ? null : gt`${{ timeLeft }}% of the window left`,
+    age ? gt({ context: "how long ago the usage reading was taken" })`As of ${{ age }}` : null,
     credits
       ? gt`${plural(
           { count: credits },
@@ -496,8 +532,9 @@ function SegmentTriggers({
               {usageLimitDisplayPercent(remaining, showUsed)}%
             </span>
           ) : null}
-          {resetsIn || credits ? (
+          {resetsIn || credits || age ? (
             <span className="ms-auto flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums">
+              {age ? <ClockAlertIcon aria-hidden className="size-3 shrink-0" /> : null}
               {refillIn ?? ""}
               {credits ? (
                 <>
@@ -539,6 +576,7 @@ function LegendRow({
   const m = useMessages();
   const resetsIn = formatResetsIn(window, now, m, "refill");
   const credits = account.limits.resetCredits?.availableCount ?? 0;
+  const age = staleReadingAge({ account, now, resolve: m });
   const gt = useGT();
   return (
     <PopoverTrigger
@@ -562,6 +600,15 @@ function LegendRow({
         {usageLimitDisplayPercent(remaining, showUsed)}%
       </span>
       <span className="ms-auto flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
+        {age ? (
+          <>
+            <span className="inline-flex items-center gap-1">
+              <ClockAlertIcon aria-hidden className="size-3 shrink-0" />
+              {gt({ context: "how long ago the usage reading was taken" })`As of ${{ age }}`}
+            </span>
+            {resetsIn || credits ? <span aria-hidden>·</span> : null}
+          </>
+        ) : null}
         {resetsIn ?? ""}
         {credits ? (
           <>
