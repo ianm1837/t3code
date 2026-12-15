@@ -58,6 +58,7 @@ import { speechHttpApiLayer } from "./http.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
 const decodeInternalError = Schema.decodeUnknownEffect(EnvironmentInternalError);
@@ -166,6 +167,7 @@ const baseDependencies = Layer.mergeAll(
   serverSettingsLayer,
   MathSpeech.layer,
   ServerEnvironment.layer.pipe(
+    Layer.provide(ManagedPolicy.layerTest()),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(serverSettingsLayer),
     Layer.provide(serverConfigLayer),

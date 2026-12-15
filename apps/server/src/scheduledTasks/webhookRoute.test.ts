@@ -100,7 +100,13 @@ const makeWebhookRouteHarness = (
     );
     const layerEnvironment = ServerEnvironment.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(layerConfig, layerSecretStore, ServerSettings.layerTest(), layerNode),
+        Layer.mergeAll(
+          layerConfig,
+          layerSecretStore,
+          ServerSettings.layerTest(),
+          ManagedPolicy.layerTest(),
+          layerNode,
+        ),
       ),
     );
     const layerObservedScheduledTasks = Layer.effect(
