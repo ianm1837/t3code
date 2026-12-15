@@ -53,6 +53,26 @@ lines.on("line", (line) => {
     return;
   }
   if (message.request?.subtype !== "initialize") return;
+  const probeStatePath = process.env.T3_CLAUDE_PROBE_STATE;
+  const probeState =
+    probeStatePath && NodeFS.existsSync(probeStatePath)
+      ? JSON.parse(NodeFS.readFileSync(probeStatePath, "utf8"))
+      : undefined;
+  if (probeState?.probeLog) NodeFS.appendFileSync(probeState.probeLog, "initialize\n");
+  if (probeState?.renew) NodeFS.writeFileSync(probeState.renew.path, probeState.renew.contents);
+  if (probeState?.fail) {
+    process.stdout.write(
+      JSON.stringify({
+        type: "control_response",
+        response: {
+          subtype: "error",
+          request_id: message.request_id,
+          error: "initialization failed",
+        },
+      }) + "\n",
+    );
+    return;
+  }
   process.stdout.write(
     JSON.stringify({
       type: "control_response",
@@ -65,9 +85,11 @@ lines.on("line", (line) => {
           models: [],
           output_style: "default",
           available_output_styles: ["default"],
-          account: signedOut
-            ? { tokenSource: "none", apiProvider: "firstParty" }
-            : { email: "test@example.com", subscriptionType: "pro", tokenSource: "claude.ai" },
+          account: probeState?.account
+            ? probeState.account
+            : signedOut
+              ? { tokenSource: "none", apiProvider: "firstParty" }
+              : { email: "test@example.com", subscriptionType: "pro", tokenSource: "claude.ai" },
         },
       },
     }) + "\n",

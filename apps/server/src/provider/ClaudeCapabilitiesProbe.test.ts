@@ -57,6 +57,7 @@ function makeFakeClaudeCliSource(options: {
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
   readonly capturePath?: string;
+  readonly usageLogPath?: string;
 }): string {
   return [
     "#!/usr/bin/env node",
@@ -83,6 +84,7 @@ function makeFakeClaudeCliSource(options: {
     "    return;",
     "  }",
     '  if (subtype === "get_usage") {',
+    '    if (config.usageLogPath) fs.appendFileSync(config.usageLogPath, "get_usage\\n");',
     '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
     "    return;",
     "  }",
@@ -255,35 +257,37 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
 
 it.effect("never asks the CLI for usage, on the default login or a separate one", () =>
   Effect.gen(function* () {
-    const usage = vi.fn(() => Promise.reject(new Error("usage must not be requested")));
-    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
-      () =>
-        ({
-          initializationResult: async () => ({
-            account: { email: "dev@example.com", subscriptionType: "pro", tokenSource: "oauth" },
-            commands: [],
-          }),
-          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage,
-        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
-    );
-    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
     const fileSystem = yield* FileSystem.FileSystem;
-    const PATH = (yield* HostProcess.Environment).PATH;
+    const path = yield* Path.Path;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const usageLogPath = path.join(workspace, "usage.log");
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-no-usage",
+      makeFakeClaudeCliSource({
+        initialize: {
+          account: { email: "dev@example.com", subscriptionType: "pro", tokenSource: "oauth" },
+        },
+        usageLogPath,
+      }),
+    );
     const configDir = yield* fileSystem.makeTempDirectoryScoped();
     for (const environment of [
-      { PATH, CLAUDE_CONFIG_DIR: configDir },
+      { PATH: hostPath, HOME: workspace, CLAUDE_CONFIG_DIR: configDir },
       {
-        PATH,
+        PATH: hostPath,
+        HOME: workspace,
         CLAUDE_CONFIG_DIR: configDir,
         CLAUDE_SECURESTORAGE_CONFIG_DIR: yield* fileSystem.makeTempDirectoryScoped(),
       },
     ]) {
       const capabilities = yield* probeClaudeCapabilities(
-        yield* decodeClaudeSettings({ binaryPath: "claude" }),
+        yield* decodeClaudeSettings({ binaryPath }),
         environment,
-      );
+        workspace,
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, workspace));
       assert.equal(capabilities.subscriptionType, "pro");
     }
-    assert.equal(usage.mock.calls.length, 0);
+    assert.equal(yield* fileSystem.exists(usageLogPath), false);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

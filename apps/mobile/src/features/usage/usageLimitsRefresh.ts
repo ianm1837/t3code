@@ -6,6 +6,7 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import { useId, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
+import { type LimitsActivation, nextLimitsActivation } from "./limitsActivation";
 
 /**
  * Whether the last finished limits refresh for an environment failed. Not kept
@@ -98,15 +99,13 @@ export function useLimitsRefreshOnOpen({
 }) {
   const connectedKey = environmentIdsKey(connectedIds);
   const hookId = useId();
-  const [activation, setActivation] = useState({ active: false, count: 0, key: "" });
-  if (activation.active !== active || (active && activation.key === "" && connectedKey !== "")) {
-    const count = activation.count + (active && !activation.active ? 1 : 0);
-    setActivation({
-      active,
-      count,
-      key: active && connectedKey !== "" ? JSON.stringify([count, hookId, connectedIds]) : "",
-    });
-  }
+  const [activation, setActivation] = useState<LimitsActivation>({
+    active: false,
+    count: 0,
+    key: "",
+  });
+  const nextActivation = nextLimitsActivation({ activation, active, connectedIds, hookId });
+  if (nextActivation !== activation) setActivation(nextActivation);
   useAtomMount(activation.key !== "" ? limitsReadOnOpenAtom(activation.key) : IDLE_ATOM);
   useAtomMount(active && connectedKey !== "" ? limitsAutoRefreshSetAtom(connectedKey) : IDLE_ATOM);
 }

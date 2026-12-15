@@ -837,8 +837,9 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     "reads Claude's sign-in for its organization and reset credits only once usage access is allowed",
     () =>
       Effect.gen(function* () {
-        const { registry, mutator, instanceId, entry, usageReads } =
-          yield* makeClaudeResetRegistry({ usageAccess: undefined });
+        const { registry, mutator, instanceId, entry, usageReads } = yield* makeClaudeResetRegistry(
+          { usageAccess: undefined },
+        );
         const instance = yield* registry.getInstance(instanceId);
         const before = yield* instance!.snapshot.refresh;
         expect(before.usageLimits?.needsUsageAccess).toBe(true);
@@ -986,6 +987,39 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" })),
       );
     });
+    const probeStatePath = path.join(fixtures.claudeHomePath, "probe-state.json");
+    const probeLog = path.join(fixtures.claudeHomePath, "probes.log");
+    const setProbe = ({
+      fail = false,
+      renewTo,
+    }: {
+      readonly fail?: boolean;
+      readonly renewTo?: { readonly accessToken: string; readonly expiresAt: number };
+    }) =>
+      fs.writeFileString(
+        probeStatePath,
+        JSON.stringify({
+          probeLog,
+          fail,
+          account: {
+            email: "personal@example.com",
+            subscriptionType: "max",
+            tokenSource: "claude.ai",
+          },
+          ...(renewTo
+            ? {
+                renew: {
+                  path: path.join(storageDir, ".credentials.json"),
+                  contents: JSON.stringify({ claudeAiOauth: renewTo }),
+                },
+              }
+            : {}),
+        }),
+      );
+    const probes = fs.readFileString(probeLog).pipe(
+      Effect.map((content) => content.split("\n").filter(Boolean).length),
+      Effect.orElseSucceed(() => 0),
+    );
     const instance = ({ separate }: { readonly separate: boolean }): ProviderInstanceConfig => ({
       driver: ProviderDriverKind.make("claudeAgent"),
       enabled: true,
@@ -994,6 +1028,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         ? {
             environment: [
               { name: "CLAUDE_SECURESTORAGE_CONFIG_DIR", value: storageDir, sensitive: false },
+              { name: "T3_CLAUDE_PROBE_STATE", value: probeStatePath, sensitive: false },
             ],
           }
         : {}),
@@ -1024,7 +1059,16 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     });
     const usageRequests = () =>
       requests.filter((request) => request.startsWith("/api/oauth/usage"));
-    return { client, requests, usageRequests, instance, keychain, storageDir };
+    return {
+      client,
+      requests,
+      usageRequests,
+      instance,
+      keychain,
+      storageDir,
+      setProbe,
+      probes,
+    };
   });
 
   it.live.skipIf(windowsHost)(
@@ -1228,24 +1272,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     () =>
       Effect.gen(function* () {
         const logins = yield* makeSharedConfigLogins();
-        let failProbe = false;
-        const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
-          () =>
-            ({
-              initializationResult: () =>
-                failProbe
-                  ? Promise.reject(new Error("initialization failed"))
-                  : Promise.resolve({
-                      commands: [],
-                      account: {
-                        email: "personal@example.com",
-                        subscriptionType: "max",
-                        tokenSource: "claude.ai",
-                      },
-                    }),
-            }) as unknown as ReturnType<typeof ClaudeSdk.query>,
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+        yield* logins.setProbe({});
         const personal = ProviderInstanceId.make("claude_personal");
         const { registry } = yield* makeProviderInstanceRegistry({
           drivers: [ClaudeDriver],
@@ -1253,7 +1280,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
         const instance = (yield* registry.getInstance(personal))!;
         yield* instance.snapshot.refresh;
-        failProbe = true;
+        yield* logins.setProbe({ fail: true });
         yield* instance.invalidateCaches ?? Effect.void;
         yield* instance.snapshot.refresh;
 
@@ -1277,29 +1304,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
             JSON.stringify({ claudeAiOauth: { accessToken, expiresAt } }),
           );
         yield* writeToken("expired-token", 1_000);
-        let renews: { readonly started: () => void; readonly done: Promise<void> } | undefined;
-        let probes = 0;
-        const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
-          () =>
-            ({
-              initializationResult: async () => {
-                probes += 1;
-                if (renews) {
-                  renews.started();
-                  await renews.done;
-                }
-                return {
-                  commands: [],
-                  account: {
-                    email: "personal@example.com",
-                    subscriptionType: "max",
-                    tokenSource: "claude.ai",
-                  },
-                };
-              },
-            }) as unknown as ReturnType<typeof ClaudeSdk.query>,
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+        yield* logins.setProbe({});
         const personal = ProviderInstanceId.make("claude_personal");
         const { registry } = yield* makeProviderInstanceRegistry({
           drivers: [ClaudeDriver],
@@ -1307,38 +1312,34 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
         const instance = (yield* registry.getInstance(personal))!;
         yield* instance.snapshot.refresh;
-        const probesBefore = probes;
+        const probesBefore = yield* logins.probes;
 
         const unconfirmed = yield* requestUsage(instance);
         yield* requestUsage(instance);
-        expect(probes).toBe(probesBefore + 1);
+        expect(yield* logins.probes).toBe(probesBefore + 1);
         expect(logins.usageRequests()).toEqual([]);
         expect(unconfirmed.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
 
         yield* writeToken("personal-token", 4_102_444_800_000);
         yield* instance.snapshot.refresh;
         yield* writeToken("personal-token", 1_000);
-        const probesConfirmed = probes;
-        const started = Promise.withResolvers<void>();
-        const done = Promise.withResolvers<void>();
-        renews = { started: () => started.resolve(), done: done.promise };
-        const reading = yield* requestUsage(instance).pipe(Effect.forkChild);
-        yield* Effect.promise(() => started.promise);
-        yield* writeToken("personal-token", 4_102_444_800_000);
-        done.resolve();
-        const renewed = yield* Fiber.join(reading);
-        expect(probes).toBe(probesConfirmed + 1);
+        const probesConfirmed = yield* logins.probes;
+        yield* logins.setProbe({
+          renewTo: { accessToken: "personal-token", expiresAt: 4_102_444_800_000 },
+        });
+        const renewed = yield* requestUsage(instance);
+        expect(yield* logins.probes).toBe(probesConfirmed + 1);
         expect(logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
         expect(renewed.auth.email).toBe("personal@example.com");
         expect(renewed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
 
-        renews = undefined;
+        yield* logins.setProbe({});
         yield* writeToken("personal-token", 1_000);
         const expiredWithReading = yield* requestUsage(instance);
         expect(expiredWithReading.usageLimits?.windows.map((window) => window.usedPercent)).toEqual(
           [48],
         );
-        expect(probes).toBe(probesConfirmed + 1);
+        expect(yield* logins.probes).toBe(probesConfirmed + 1);
         expect(logins.usageRequests()).toHaveLength(1);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
@@ -1400,29 +1401,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }),
       );
     }
-    let probes = 0;
-    let renewal: { readonly started: () => void; readonly done: Promise<void> } | undefined;
-    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
-      () =>
-        ({
-          initializationResult: async () => {
-            probes += 1;
-            if (renewal) {
-              renewal.started();
-              await renewal.done;
-            }
-            return {
-              commands: [],
-              account: {
-                email: "personal@example.com",
-                subscriptionType: "max",
-                tokenSource: "claude.ai",
-              },
-            };
-          },
-        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
-    );
-    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    yield* logins.setProbe({});
     const personal = ProviderInstanceId.make("claude_personal");
     const { registry } = yield* makeProviderInstanceRegistry({
       drivers: [ClaudeDriver],
@@ -1430,22 +1409,16 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
     const instance = (yield* registry.getInstance(personal))!;
     yield* instance.snapshot.refresh;
-    const probesBefore = probes;
-    const renewDuring = Effect.fnUntraced(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
-      const started = Promise.withResolvers<void>();
-      const done = Promise.withResolvers<void>();
-      renewal = { started: () => started.resolve(), done: done.promise };
-      const running = yield* effect.pipe(Effect.forkChild);
-      yield* Effect.promise(() => started.promise);
-      yield* writeToken(4_102_444_800_000);
-      done.resolve();
-      return yield* Fiber.join(running);
-    });
+    const probesBefore = yield* logins.probes;
+    const renewDuring = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      logins
+        .setProbe({ renewTo: { accessToken: "personal-token", expiresAt: 4_102_444_800_000 } })
+        .pipe(Effect.andThen(effect));
     return {
       logins,
       instance,
       renewDuring,
-      probes: () => probes - probesBefore,
+      probes: logins.probes.pipe(Effect.map((count) => count - probesBefore)),
       remembered: fs.readFileString(loginFile),
       storedFor: (fingerprint: string) => fs.exists(path.join(cacheDir, `${fingerprint}.json`)),
     };
@@ -1458,7 +1431,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const personal = { accountUuid: "personal-account", organizationUuid: "personal-org" };
         const skipped = yield* restartedLogin({ remembered: personal, fresh: true });
         const shown = yield* requestUsage(skipped.instance);
-        expect(skipped.probes()).toBe(0);
+        expect(yield* skipped.probes).toBe(0);
         expect(skipped.logins.usageRequests()).toEqual([]);
         expect(shown.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([33]);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
@@ -1471,7 +1444,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const personal = { accountUuid: "personal-account", organizationUuid: "personal-org" };
         const read = yield* restartedLogin({ remembered: personal, fresh: false });
         const renewed = yield* read.renewDuring(requestUsage(read.instance));
-        expect(read.probes()).toBe(1);
+        expect(yield* read.probes).toBe(1);
         expect(read.logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
         expect(renewed.auth.email).toBe("personal@example.com");
         expect(renewed.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([48]);
@@ -1486,7 +1459,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const login = yield* restartedLogin({ remembered: personal, fresh: false });
         yield* requestUsage(login.instance);
         const again = yield* requestUsage(login.instance);
-        expect(login.probes()).toBe(1);
+        expect(yield* login.probes).toBe(1);
         expect(login.logins.usageRequests()).toEqual([]);
         expect(again.usageLimits?.unavailable?.message).toMatch(/needs refreshing/);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
@@ -1504,7 +1477,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         });
         const snapshot = yield* requestUsage(login.instance);
         yield* requestUsage(login.instance);
-        expect(login.probes()).toBe(1);
+        expect(yield* login.probes).toBe(1);
         expect(snapshot.usageLimits?.windows).toEqual([]);
         expect(snapshot.usageLimits?.credentialFingerprint).not.toBe(
           yield* claudeAccountFingerprint(work),
@@ -1523,7 +1496,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           accountUuid: "personal-account",
           organizationUuid: "personal-org",
         });
-        expect(login.probes()).toBe(1);
+        expect(yield* login.probes).toBe(1);
         expect(login.logins.usageRequests()).toEqual(["/api/oauth/usage personal-token"]);
         expect([snapshot.auth.email, snapshot.usageLimits?.credentialFingerprint]).toEqual([
           "personal@example.com",
@@ -1626,9 +1599,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         [instanceId]: {
           driver: ProviderDriverKind.make("claudeAgent"),
           enabled: true,
-          environment: [
-            { name: "T3_CLAUDE_LOGIN_MARKER", value: recovered, sensitive: false },
-          ],
+          environment: [{ name: "T3_CLAUDE_LOGIN_MARKER", value: recovered, sensitive: false }],
           config: makeClaudeConfig({
             enabled: true,
             binaryPath: fixtures.claudeBinaryPath,
