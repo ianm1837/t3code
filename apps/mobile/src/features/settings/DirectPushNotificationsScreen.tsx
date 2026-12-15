@@ -10,14 +10,13 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Notifications from "expo-notifications";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState, useSyncExternalStore } from "react";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { m as resolveMessage } from "../../i18n/messages";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import {
@@ -51,6 +50,7 @@ const permissionStatusAtom = makePermissionStatusAtom<PermissionStatus>({
 
 export function DirectPushNotificationsScreen() {
   const gt = useGT();
+  const m = useMessages();
   const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const permission = useAtomValue(permissionStatusAtom);
@@ -120,7 +120,7 @@ export function DirectPushNotificationsScreen() {
         Dialog.alert(
           gt`Notifications unavailable`,
           error instanceof Error
-            ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+            ? (errorDisplayMessage(error, m) ?? error.message)
             : gt`Could not update notifications.`,
         );
       }
