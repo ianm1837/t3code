@@ -212,44 +212,50 @@ export const makeApnsSink = Effect.gen(function* () {
   return sink;
 });
 
-export const makeThreadLevelPruning = Effect.gen(function* () {
-  const registry = yield* PushDeviceRegistry.PushDeviceRegistry;
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const removeLevel = (threadId: ThreadId) =>
-    registry
-      .setThreadLevel({ threadId, level: "all" })
-      .pipe(
+export const makeThreadLevelPruning = Effect.fn("AgentActivityPush.makeThreadLevelPruning")(
+  function* (
+    threads: Pick<
+      ThreadManagement.ThreadManagementService["Service"],
+      "getThreadShell" | "streamDomainEvents"
+    >,
+  ) {
+    const registry = yield* PushDeviceRegistry.PushDeviceRegistry;
+    const removeLevel = (threadId: ThreadId) =>
+      registry
+        .setThreadLevel({ threadId, level: "all" })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not remove a deleted thread's push alert level.", cause),
+          ),
+        );
+    const isDeleted = (threadId: ThreadId) =>
+      threads.getThreadShell(threadId).pipe(
+        Effect.map((shell) => shell === null),
+        Effect.orElseSucceed(() => false),
+      );
+    return Effect.gen(function* () {
+      const { threads: levels } = yield* registry.listThreadLevels.pipe(
+        Effect.orElseSucceed(() => ({ threads: [] })),
+      );
+      yield* Effect.forEach(
+        levels,
+        ({ threadId }) =>
+          isDeleted(threadId).pipe(
+            Effect.flatMap((deleted) => (deleted ? removeLevel(threadId) : Effect.void)),
+          ),
+        { discard: true },
+      );
+      yield* Stream.runForEach(
+        threads.streamDomainEvents.pipe(Stream.filter((event) => event.type === "thread.deleted")),
+        (event) => removeLevel(event.threadId),
+      ).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Could not remove a deleted thread's push alert level.", cause),
+          Effect.logWarning("Stopped removing deleted threads' push alert levels.", cause),
         ),
       );
-  const isDeleted = (threadId: ThreadId) =>
-    threads.getThreadShell(threadId).pipe(
-      Effect.map((shell) => shell === null),
-      Effect.orElseSucceed(() => false),
-    );
-  return Effect.gen(function* () {
-    const { threads: levels } = yield* registry.listThreadLevels.pipe(
-      Effect.orElseSucceed(() => ({ threads: [] })),
-    );
-    yield* Effect.forEach(
-      levels,
-      ({ threadId }) =>
-        isDeleted(threadId).pipe(
-          Effect.flatMap((deleted) => (deleted ? removeLevel(threadId) : Effect.void)),
-        ),
-      { discard: true },
-    );
-    yield* Stream.runForEach(
-      threads.streamDomainEvents.pipe(Stream.filter((event) => event.type === "thread.deleted")),
-      (event) => removeLevel(event.threadId),
-    ).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Stopped removing deleted threads' push alert levels.", cause),
-      ),
-    );
-  }).pipe(Effect.withSpan("AgentActivityPush.pruneThreadLevels"));
-});
+    }).pipe(Effect.withSpan("AgentActivityPush.pruneThreadLevels"));
+  },
+);
 
 export const layer = Layer.effect(
   AgentActivityPush,
@@ -262,7 +268,7 @@ export const layer = Layer.effect(
       threads,
       projects,
     });
-    const pruneThreadLevels = yield* makeThreadLevelPruning;
+    const pruneThreadLevels = yield* makeThreadLevelPruning(threads);
     return AgentActivityPush.of({
       ...publisher,
       start: Effect.fn("AgentActivityPush.startWithThreadLevelPruning")(function* () {

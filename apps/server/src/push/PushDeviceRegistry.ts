@@ -84,9 +84,10 @@ export class PushDeviceRegistry extends Context.Service<
   }
 >()("t3/push/PushDeviceRegistry") {}
 
-const make = Effect.gen(function* () {
+export const makeWithSessions = Effect.fn("PushDeviceRegistry.makeWithSessions")(function* (
+  sessions: Pick<SessionStore.SessionStore["Service"], "listActive">,
+) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
-  const sessions = yield* SessionStore.SessionStore;
   const lock = yield* Semaphore.make(1);
 
   const registryError = (cause: unknown) => new PushDeviceRegistryError({ cause });
@@ -251,4 +252,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(PushDeviceRegistry, make);
+export const layer = Layer.effect(
+  PushDeviceRegistry,
+  Effect.flatMap(SessionStore.SessionStore, makeWithSessions),
+);
