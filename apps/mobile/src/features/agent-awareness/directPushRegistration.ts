@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { AtomRegistry, type Atom } from "effect/reactivity";
 import { AppState } from "react-native";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import {
   EnvironmentAuthorizationError,
   WS_METHODS,
@@ -17,7 +17,6 @@ import {
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { m } from "../../i18n/messages";
 import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -132,9 +131,9 @@ function normalizedToken(token: Notifications.DevicePushToken | null): string | 
   return value.length > 0 ? value : null;
 }
 
-function deviceLabel(): string {
-  return Constants.deviceName?.trim() || m(msg("iOS device"));
-}
+const deviceLabel = Effect.promise(() => getMessages()).pipe(
+  Effect.map((m) => Constants.deviceName?.trim() || m(msg("iOS device"))),
+);
 
 const readDeviceToken = Effect.fn("directPushRegistration.readDeviceToken")(function* () {
   const permissions = yield* Effect.tryPromise({
@@ -177,6 +176,7 @@ const reconcileUnlocked = Effect.fn("directPushRegistration.reconcileUnlocked")(
   const bundleId = Constants.expoConfig?.ios?.bundleIdentifier?.trim();
   if (token === null || !bundleId) return yield* unregister;
   const appVersion = Constants.expoConfig?.version?.trim();
+  const label = yield* deviceLabel;
   const exit = yield* Effect.exit(
     registerCommand.run(appAtomRegistry, {
       environmentId,
@@ -185,7 +185,7 @@ const reconcileUnlocked = Effect.fn("directPushRegistration.reconcileUnlocked")(
         token,
         topic: bundleId,
         apsEnvironment: resolveApsEnvironment(Constants.expoConfig?.extra),
-        label: deviceLabel(),
+        label,
         ...(appVersion ? { appVersion } : {}),
         preferences: directPushAlerts(preferences),
       },
