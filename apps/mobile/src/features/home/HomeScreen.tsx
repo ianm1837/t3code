@@ -801,11 +801,12 @@ export function HomeScreen(props: HomeScreenProps) {
           disabled={item.disabled}
           expanded={item.expanded}
           onToggle={togglePinnedShelf}
+          pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );
     }
     if (item.type === "list-active-section") {
-      return <ThreadListActiveSectionLabel />;
+      return <ThreadListActiveSectionLabel pane={sidebarSurface ? "sidebar" : "screen"} />;
     }
     if (item.type === "list-working-shelf") {
       return (
