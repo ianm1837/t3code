@@ -9,6 +9,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  isStaleReading,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -19,6 +20,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  formatReadingAge,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { type ReactNode, use, useId, useState } from "react";
@@ -342,6 +344,7 @@ function PoolWindowRow({
         const timeLeft = paceRemainingPercent(window, now);
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const resetsIn = resetLabels(window, now, m)?.compact;
+        const stale = isStaleReading({ checkedAt: account.limits.checkedAt, now });
         return (
           <Pressable
             key={account.key}
@@ -391,8 +394,15 @@ function PoolWindowRow({
                     {usageLimitDisplayPercent(remainingPercent(window), showUsed)}%
                   </Text>
                 </View>
-                {inlineReset && (resetsIn || credits) ? (
+                {inlineReset && (resetsIn || credits || stale) ? (
                   <View className="shrink-0 flex-row items-center gap-1 rounded bg-grouped-card/85 px-1.5 py-0.5">
+                    {stale ? (
+                      <SymbolView
+                        name="clock"
+                        size={11}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                    ) : null}
                     {resetsIn ? (
                       <>
                         <SymbolView
@@ -444,6 +454,10 @@ function PoolWindowRow({
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const reset = resetLabels(window, now, m);
         const resetsIn = reset?.full;
+        const { checkedAt } = account.limits;
+        const age = isStaleReading({ checkedAt, now })
+          ? formatReadingAge({ checkedAt, now, resolve: m })
+          : null;
         return (
           <Pressable
             key={account.key}
@@ -513,6 +527,19 @@ function PoolWindowRow({
               {usageLimitDisplayPercent(remainingPercent(window), showUsed)}%
             </Text>
             <View className="flex-row items-center gap-1">
+              {age ? (
+                <>
+                  <SymbolView name="clock" size={12} tintColorClassName="accent-foreground-muted" />
+                  <Text className="text-xs tabular-nums text-foreground-muted">
+                    {gt({
+                      context: "how long ago the usage reading was taken",
+                    })`As of ${{ age }}`}
+                  </Text>
+                  {resetsIn || credits ? (
+                    <Text className="text-xs text-foreground-tertiary">·</Text>
+                  ) : null}
+                </>
+              ) : null}
               {resetsIn ? (
                 <>
                   <SymbolView
@@ -769,6 +796,10 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
   const evenPace = window ? paceRemainingPercent(window, now) : null;
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
+  const m = useMessages();
+  const readingAge = account
+    ? formatReadingAge({ checkedAt: account.limits.checkedAt, now, resolve: m })
+    : null;
   const [revealed, setRevealed] = useState(false);
   const gt = useGT();
   return (
@@ -808,6 +839,13 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               {account.plan ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   {account.plan}
+                </Text>
+              ) : null}
+              {readingAge ? (
+                <Text className="text-sm text-foreground-muted">
+                  {gt({
+                    context: "how long ago the usage reading was taken",
+                  })`As of ${{ age: readingAge }}`}
                 </Text>
               ) : null}
             </View>

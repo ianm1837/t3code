@@ -868,6 +868,19 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
   };
 }
 
+const STALE_READING_MS = 24 * 60 * MINUTE;
+
+export function isStaleReading({
+  checkedAt,
+  now,
+}: {
+  readonly checkedAt: string;
+  readonly now: number;
+}): boolean {
+  const at = Date.parse(checkedAt);
+  return Number.isFinite(at) && now - at > STALE_READING_MS;
+}
+
 /** Neumaier compensated summation. */
 function compensatedSum(values: readonly number[]): number {
   let sum = 0;

@@ -17,12 +17,15 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  isStaleReading,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { formatReadingAge } from "./usageLimitsCopy.ts";
+import * as DateTime from "effect/DateTime";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -1177,6 +1180,24 @@ describe("pooled account columns", () => {
       `${secondId}-5h`,
       `${secondId}-weekly`,
     ]);
+  });
+});
+
+describe("reading age", () => {
+  it.each([
+    [30_000, false, "just now"],
+    [90 * 60_000, false, "1h 30m ago"],
+    [24 * 3_600_000, false, "1d 0h ago"],
+    [24 * 3_600_000 + 60_000, true, "1d 0h ago"],
+  ])("a reading %i ms old is stale: %s, labelled %s", (age, stale, label) => {
+    const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(now - age));
+    expect(isStaleReading({ checkedAt, now })).toBe(stale);
+    expect(formatReadingAge({ checkedAt, now })).toBe(label);
+  });
+
+  it("treats an unparsable time as neither stale nor labelled", () => {
+    expect(isStaleReading({ checkedAt: "not a time", now })).toBe(false);
+    expect(formatReadingAge({ checkedAt: "not a time", now })).toBeNull();
   });
 });
 
