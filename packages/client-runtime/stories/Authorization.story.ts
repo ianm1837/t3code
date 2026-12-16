@@ -1,8 +1,9 @@
+import { AuthTailnetIdentityTokenType } from "@t3tools/contracts";
 import { describe, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";
 
-const { Auth } = Story;
+const { Auth, HttpAuth, Onboarding } = Story;
 
 describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
   it.effect("enforces address-class authorization timeouts (3s LAN vs 10s tailnet and SSH)", () => {
@@ -490,6 +491,64 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
           connectionId: directRenewId,
           directRenewedFrom: "direct-expiring-token",
         }),
+      );
+    },
+  );
+
+  it.effect(
+    "signs a tailnet-saved route in again when the host revoked its session or its credential is gone",
+    () => {
+      const box = Story.Host.define("env-tailnet-again", {
+        label: "Tailnet Box",
+        httpBaseUrl: "https://box.tailnet.ts.net",
+        dpopEnabled: true,
+        capabilities: { repositoryIdentity: true, connectionProbe: true, tailnetSignIn: true },
+      });
+      const rejection = {
+        _tag: "EnvironmentAuthInvalidError",
+        code: "auth_invalid",
+        reason: "invalid_credential",
+        credentialFailureReason: "session_revoked",
+        traceId: "trace-revoked",
+      };
+      const expectSignedInAgain = Onboarding.expectTokenExchangeRequest(box, {
+        subjectToken: box.environmentId,
+        subjectTokenType: AuthTailnetIdentityTokenType,
+        keyBound: true,
+        clientLabel: "Test Client",
+      });
+
+      return Story.make({
+        name: "tailnet-route-signs-in-again",
+        connection: { tailnetServers: [box.options.httpBaseUrl] },
+        hosts: [box],
+      })(
+        Story.advance("10 seconds"),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+
+        HttpAuth.respond(box, "shell", { kind: "reject-once-then-ok", rejection }),
+        Auth.setHostFault(box, { tokenExchange: { status: 401, once: true } }),
+        HttpAuth.fetch(box, "shell", { auth: "current-prepared" }),
+        HttpAuth.expectLastCall({ requestCount: 2, tokenExchanges: 2 }),
+        expectSignedInAgain,
+
+        Auth.seedDirectDpop(box, { accessToken: "revoked-direct-token", expiresInMs: 3_600_000 }),
+        Auth.setHostFault(box, {
+          wsTicket: { status: 401, credentialFailureReason: "session_revoked", once: true },
+          tokenExchange: { status: 401, once: true },
+        }),
+        Auth.rememberCounts(box),
+        Onboarding.prepareRoute(box),
+        Auth.expectCounts(box, { tokenExchangesDelta: 2, wsTicketFetchesDelta: 2 }),
+        expectSignedInAgain,
+        Auth.expectDpopCache(box, { directRenewedFrom: "revoked-direct-token" }),
+
+        Auth.dropDirectDpop(box),
+        Auth.rememberCounts(box),
+        Onboarding.prepareRoute(box),
+        Auth.expectCounts(box, { tokenExchangesDelta: 1, wsTicketFetchesDelta: 1 }),
+        expectSignedInAgain,
+        Onboarding.expectStorage(box, { credential: { tag: "DpopConnectionCredential" } }),
       );
     },
   );
