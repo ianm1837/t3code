@@ -178,6 +178,12 @@ export const Onboarding = {
     );
   },
 
+  updateBearerUrl(ref: HostRef, httpBaseUrl: string): StoryStep {
+    return doStep(`move ${ref.environmentId} to ${httpBaseUrl}`, (state) =>
+      state.onboarding().updateBearer({ environmentId: ref.environmentId, httpBaseUrl }),
+    );
+  },
+
   pairDirectly(
     ref: HostRef,
     options?: {
