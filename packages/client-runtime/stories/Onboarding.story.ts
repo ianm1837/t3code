@@ -516,13 +516,22 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         capabilities,
       });
 
+      const editedAddress = Story.Host.define("env-tailnet-edited", {
+        label: "Edited Box",
+        httpBaseUrl: "https://edited.tailnet.ts.net",
+        aliasOrigins: ["http://192.168.1.61:3773"],
+        dpopEnabled: true,
+        capabilities,
+      });
+      const hosts = [sameAddress, otherAddress, editedAddress];
+
       return Story.make({
         name: "tailnet-sign-in-takes-over-saved-pairing",
-        connection: {
-          tailnetServers: [sameAddress.options.httpBaseUrl, otherAddress.options.httpBaseUrl],
-        },
-        hosts: [sameAddress, otherAddress],
+        connection: { tailnetServers: hosts.map((host) => host.options.httpBaseUrl) },
+        hosts,
       })(
+        Story.Client.pair(editedAddress, { pairingCode: "old-edited-code" }),
+        Onboarding.updateBearerUrl(editedAddress, "http://192.168.1.61:3773"),
         Story.Client.pair(sameAddress, { pairingCode: "old-code" }),
         Story.Client.pair(otherAddress, {
           host: "http://192.168.1.60:3773",
@@ -550,6 +559,8 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         }),
         Onboarding.expectRoutes(otherAddress, { pairedOver: "tailnet" }),
         Onboarding.expectStorage(otherAddress, { routeCount: 2 }),
+        Onboarding.expectRoutes(editedAddress, { pairedOver: "tailnet" }),
+        Onboarding.expectStorage(editedAddress, { routeCount: 2 }),
 
         Auth.rememberCounts(sameAddress),
         Onboarding.expectTailnetSkipped(sameAddress),

@@ -193,9 +193,9 @@ const adoptDiscoveredEnvironments = Effect.fn("connection.adoptDiscoveredEnviron
 
 const TAILNET_SIGN_IN_RETRY = Schedule.exponential("2 seconds").pipe(
   Schedule.modifyDelay(({ duration }) =>
-    Effect.succeed(Duration.min(duration, Duration.minutes(5))),
+    Effect.succeed(Duration.min(duration, Duration.minutes(1))),
   ),
-  Schedule.upTo({ duration: Duration.days(1) }),
+  Schedule.upTo({ duration: Duration.days(30) }),
 );
 
 const signInToTailnetServers = Effect.fn("connection.signInToTailnetServers")(function* (
