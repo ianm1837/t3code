@@ -111,6 +111,8 @@ export const Onboarding = {
     ref: HostRef,
     expected: {
       readonly subjectToken: string;
+      readonly subjectTokenType?: string;
+      readonly keyBound?: boolean;
       readonly omitScope?: boolean;
       readonly clientLabel?: string;
       readonly clientDeviceType?: string;
@@ -118,10 +120,13 @@ export const Onboarding = {
     },
   ): StoryStep {
     return expectStep(`verify /oauth/token request on ${ref.environmentId}`, (state) => {
-      const tokenReq = state.host(ref).httpRequests.find((r) => r.pathname === "/oauth/token");
+      const tokenReq = state.host(ref).httpRequests.findLast((r) => r.pathname === "/oauth/token");
       expect(tokenReq).toBeDefined();
       const form = new URLSearchParams(tokenReq?.body ?? "");
       expect(form.get("subject_token")).toBe(expected.subjectToken);
+      if (expected.subjectTokenType !== undefined)
+        expect(form.get("subject_token_type")).toBe(expected.subjectTokenType);
+      if (expected.keyBound === true) expect(tokenReq?.headers.dpop).toContain("POST:/oauth/token");
       if (expected.omitScope === true) expect(form.has("scope")).toBe(false);
       if (expected.clientLabel !== undefined)
         expect(form.get("client_label")).toBe(expected.clientLabel);
@@ -130,6 +135,17 @@ export const Onboarding = {
       }
       if (expected.clientOs !== undefined) expect(form.get("client_os")).toBe(expected.clientOs);
     });
+  },
+
+  expectTailnetSkipped(ref: HostRef): StoryStep {
+    return expectStep(`registerTailnet skips ${ref.environmentId}`, (state) =>
+      Effect.gen(function* () {
+        const registered = yield* state
+          .onboarding()
+          .registerTailnet({ httpBaseUrl: state.host(ref).httpBaseUrl });
+        expect(registered).toEqual(Option.none());
+      }),
+    );
   },
 
   expectBearerUrlUpdate(
@@ -387,7 +403,7 @@ export const Onboarding = {
   expectRoutes(
     ref: HostRef,
     expected: {
-      readonly pairedOverConnect?: boolean;
+      readonly pairedOver?: BearerConnectionProfile["pairedOver"];
       readonly includes?: ReadonlyArray<ConnectionCatalogEntry["target"]["_tag"]>;
       readonly excludes?: ReadonlyArray<ConnectionCatalogEntry["target"]["_tag"]>;
       readonly serverUpdateRequiredCleared?: boolean;
@@ -399,12 +415,12 @@ export const Onboarding = {
         if (expected.serverUpdateRequiredCleared === true) {
           expect(entry.serverUpdateRequired).toBeUndefined();
         }
-        if (expected.pairedOverConnect === true) {
+        if (expected.pairedOver !== undefined) {
           const paired = allRoutes(entry).find(
             (r) =>
               Option.isSome(r.profile) &&
               r.profile.value._tag === "BearerConnectionProfile" &&
-              r.profile.value.pairedOver === "t3-connect",
+              r.profile.value.pairedOver === expected.pairedOver,
           );
           expect(paired).toBeDefined();
           if (
