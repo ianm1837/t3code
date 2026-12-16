@@ -34,7 +34,8 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   catalog records each removal so a removed environment is not saved again; registering it by hand
   or the sign-out cleanup forgets the record.
 - The layer also saves each server in the build's Tailscale sign-in list under the same removal
-  record. A route saved that way (`pairedOver: "tailnet"`) signs in again whenever its credential
+  record. It takes over a route already paired at that address, because an app updated in place
+  keeps its old pairings and those can lapse. A route saved that way (`pairedOver: "tailnet"`) signs in again whenever its credential
   is missing or the host refuses its renewal, a revoked session included: the host trusts the
   tailnet identity, so honouring the revoke would only strand the device. A DPoP proof failure
   still blocks it.

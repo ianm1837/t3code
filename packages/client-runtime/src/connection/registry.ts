@@ -101,7 +101,7 @@ interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
-  readonly onlyIfNew?: boolean;
+  readonly unlessRemoved?: boolean;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
 
@@ -701,12 +701,17 @@ export const make = Effect.gen(function* () {
           yield* assertKnownAddress(incoming);
         }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
-        if (options?.adopt !== undefined && options.adopt !== (yield* Ref.get(relayGeneration))) {
+        if (
+          options?.adopt !== undefined &&
+          (options.adopt !== (yield* Ref.get(relayGeneration)) ||
+            previous !== undefined ||
+            (yield* storage.listRemoved).includes(environmentId))
+        ) {
           return false;
         }
         if (
-          (options?.adopt !== undefined || options?.onlyIfNew === true) &&
-          (previous !== undefined || (yield* storage.listRemoved).includes(environmentId))
+          options?.unlessRemoved === true &&
+          (yield* storage.listRemoved).includes(environmentId)
         ) {
           return false;
         }
