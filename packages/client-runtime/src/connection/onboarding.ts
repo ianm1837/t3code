@@ -347,7 +347,14 @@ const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding
       clientMetadata: presentation.metadata,
       dpopProof,
     }).pipe(Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")));
-    const connectionId = bearerConnectionId(environmentId, httpBaseUrl);
+    const pairedId = bearerConnectionId(environmentId, httpBaseUrl);
+    const readdressed = (current === undefined ? [] : connectionRoutes(current)).some((route) => {
+      const url = routeHttpBaseUrl(route);
+      return (
+        connectionRouteId(route.target) === pairedId && url !== null && !sameOrigin({ url, origin })
+      );
+    });
+    const connectionId = readdressed ? `${pairedId}:tailnet` : pairedId;
     const registration = new BearerConnectionRegistration({
       target: new BearerConnectionTarget({
         environmentId,
