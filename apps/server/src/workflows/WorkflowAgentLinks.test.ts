@@ -16,6 +16,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
@@ -45,6 +46,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
   const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-workflow-agent-links-" });
   const secrets = ServerSecretStore.layer.pipe(Layer.provide(config), Layer.provide(node));
   const environment = ServerEnvironment.layer.pipe(
+    Layer.provide(ManagedPolicy.layerTest()),
     Layer.provide(secrets),
     Layer.provide(settings),
     Layer.provide(config),
