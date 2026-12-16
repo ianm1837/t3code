@@ -272,12 +272,23 @@ const invalidUrlError = () =>
 const sameOrigin = ({ url, origin }: { readonly url: string; readonly origin: string }) =>
   URL.parse(url)?.origin === origin;
 
-const isTailnetSkipped = Effect.fn("clientRuntime.connection.onboarding.isTailnetSkipped")(
-  function* (match: (entry: ConnectionCatalogEntry) => boolean) {
-    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    return [...(yield* SubscriptionRef.get(registry.entries)).values()].some(match);
-  },
-);
+const signsInWithoutPairing = ({
+  entry,
+  origin,
+}: {
+  readonly entry: ConnectionCatalogEntry;
+  readonly origin: string;
+}) =>
+  connectionRoutes(entry).some((route) => {
+    const url = routeHttpBaseUrl(route);
+    const profile = Option.getOrUndefined(route.profile);
+    return (
+      url !== null &&
+      sameOrigin({ url, origin }) &&
+      (route.target._tag === "PrimaryConnectionTarget" ||
+        (profile?._tag === "BearerConnectionProfile" && profile.pairedOver === "tailnet"))
+    );
+  });
 
 const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding.registerTailnet")(
   function* (input: TailnetConnectionInput) {
@@ -288,14 +299,8 @@ const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding
       catch: invalidUrlError,
     });
     const origin = new URL(httpBaseUrl).origin;
-    if (
-      yield* isTailnetSkipped((entry) =>
-        connectionRoutes(entry).some((route) => {
-          const url = routeHttpBaseUrl(route);
-          return url !== null && sameOrigin({ url, origin });
-        }),
-      )
-    ) {
+    const saved = yield* SubscriptionRef.get(registry.entries);
+    if ([...saved.values()].some((entry) => signsInWithoutPairing({ entry, origin }))) {
       return Option.none<EnvironmentId>();
     }
     const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
@@ -308,8 +313,9 @@ const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding
       });
     }
     const environmentId = descriptor.environmentId;
+    const current = (yield* SubscriptionRef.get(registry.entries)).get(environmentId);
     if (
-      (yield* isTailnetSkipped((entry) => entry.target.environmentId === environmentId)) ||
+      current?.target._tag === "PrimaryConnectionTarget" ||
       (yield* registry.isRemoved(environmentId))
     ) {
       return Option.none<EnvironmentId>();
@@ -363,7 +369,7 @@ const registerTailnetConnection = Effect.fn("clientRuntime.connection.onboarding
         expiresAtEpochMs: (yield* Clock.currentTimeMillis) + access.expires_in * 1_000,
       }),
     });
-    return (yield* registry.register(registration, { onlyIfNew: true }))
+    return (yield* registry.register(registration, { unlessRemoved: true }))
       ? Option.some(environmentId)
       : Option.none<EnvironmentId>();
   },

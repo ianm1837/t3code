@@ -492,4 +492,69 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
       );
     },
   );
+
+  it.effect(
+    "moves a listed server saved with a pairing code to Tailscale sign-in and keeps its other routes",
+    () => {
+      const capabilities = {
+        repositoryIdentity: true,
+        connectionProbe: true,
+        accessTokenRenewal: false,
+        tailnetSignIn: true,
+      };
+      const sameAddress = Story.Host.define("env-tailnet-paired", {
+        label: "Paired Box",
+        httpBaseUrl: "https://paired.tailnet.ts.net",
+        dpopEnabled: true,
+        capabilities,
+      });
+      const otherAddress = Story.Host.define("env-tailnet-lan", {
+        label: "LAN Box",
+        httpBaseUrl: "https://lan-box.tailnet.ts.net",
+        aliasOrigins: ["http://192.168.1.60:3773"],
+        dpopEnabled: true,
+        capabilities,
+      });
+
+      return Story.make({
+        name: "tailnet-sign-in-takes-over-saved-pairing",
+        connection: {
+          tailnetServers: [sameAddress.options.httpBaseUrl, otherAddress.options.httpBaseUrl],
+        },
+        hosts: [sameAddress, otherAddress],
+      })(
+        Story.Client.pair(sameAddress, { pairingCode: "old-code" }),
+        Story.Client.pair(otherAddress, {
+          host: "http://192.168.1.60:3773",
+          pairingCode: "old-lan-code",
+        }),
+        Story.Client.awaitConnected(sameAddress, { minGeneration: 1 }),
+        Story.Client.awaitConnected(otherAddress, { minGeneration: 1 }),
+        Onboarding.expectStorage(sameAddress, {
+          routeCount: 1,
+          credential: { tag: "BearerConnectionCredential" },
+        }),
+
+        Story.advance("10 seconds"),
+        Story.Client.awaitConnected(sameAddress, { minGeneration: 1 }),
+        Onboarding.expectTokenExchangeRequest(sameAddress, {
+          subjectToken: sameAddress.environmentId,
+          subjectTokenType: AuthTailnetIdentityTokenType,
+          keyBound: true,
+          clientLabel: "Test Client",
+        }),
+        Onboarding.expectRoutes(sameAddress, { pairedOver: "tailnet" }),
+        Onboarding.expectStorage(sameAddress, {
+          routeCount: 1,
+          credential: { tag: "DpopConnectionCredential" },
+        }),
+        Onboarding.expectRoutes(otherAddress, { pairedOver: "tailnet" }),
+        Onboarding.expectStorage(otherAddress, { routeCount: 2 }),
+
+        Auth.rememberCounts(sameAddress),
+        Onboarding.expectTailnetSkipped(sameAddress),
+        Auth.expectCounts(sameAddress, { hostHttpRequestsDelta: 0 }),
+      );
+    },
+  );
 });
