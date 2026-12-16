@@ -1913,10 +1913,6 @@ export const make = Effect.gen(function* () {
     sessions,
     pairingLinks: bootstrapCredentials,
   });
-  yield* revokeTailnetSessionsOutsideAllowlist({
-    sessions,
-    logins: config.tailnetSignIn?.logins ?? [],
-  });
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {
@@ -2019,16 +2015,12 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   }
 });
 
-const revokeTailnetSessionsOutsideAllowlist = Effect.fn(
-  "EnvironmentAuth.revokeTailnetSessionsOutsideAllowlist",
-)(function* ({
-  sessions,
-  logins,
-}: {
-  readonly sessions: SessionStore.SessionStore["Service"];
-  readonly logins: ReadonlyArray<string>;
-}) {
-  const allowed = new Set(logins.map((login) => `${TAILNET_SUBJECT_PREFIX}${login.toLowerCase()}`));
+export const revokeTailnetSessionsOutsideAllowlist = Effect.gen(function* () {
+  const sessions = yield* SessionStore.SessionStore;
+  const { tailnetSignIn } = yield* ServerConfig.ServerConfig;
+  const allowed = new Set(
+    tailnetSignIn?.logins.map((login) => `${TAILNET_SUBJECT_PREFIX}${login.toLowerCase()}`),
+  );
   const revoked = (yield* sessions.listActive()).filter(
     (session) =>
       session.subject.startsWith(TAILNET_SUBJECT_PREFIX) && !allowed.has(session.subject),
@@ -2041,12 +2033,16 @@ const revokeTailnetSessionsOutsideAllowlist = Effect.fn(
       sessions: revoked.length,
     });
   }
-});
+}).pipe(Effect.withSpan("EnvironmentAuth.revokeTailnetSessionsOutsideAllowlist"));
 
 export const layer = Layer.effect(EnvironmentAuth, make).pipe(
   Layer.provideMerge(PairingGrantStore.layer),
   Layer.provideMerge(SessionStore.layer),
   Layer.provideMerge(EnvironmentAuthPolicy.layer),
+);
+
+export const layerServer = Layer.effectDiscard(revokeTailnetSessionsOutsideAllowlist).pipe(
+  Layer.provideMerge(layer),
 );
 
 const layerStorage = Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig);

@@ -131,24 +131,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
-    it.effect("revokes tailnet sessions of logins taken off the allowlist on startup", () =>
+    it.effect("revokes tailnet sessions of logins off the allowlist only at server startup", () =>
       Effect.gen(function* () {
         const sessions = yield* SessionStore.SessionStore;
+        const activeIds = Effect.map(sessions.listActive(), (active) =>
+          active.map((session) => session.sessionId),
+        );
         const alice = yield* sessions.issue({ subject: "tailnet:alice@example.com" });
         const bob = yield* sessions.issue({ subject: "tailnet:bob@example.com" });
 
         yield* EnvironmentAuth.make.pipe(
+          Effect.provide(Layer.merge(ManagedPolicy.layerTest(), layerServerConfig())),
+        );
+        assert.includeMembers(yield* activeIds, [alice.sessionId, bob.sessionId]);
+
+        yield* EnvironmentAuth.revokeTailnetSessionsOutsideAllowlist.pipe(
           Effect.provide(
-            Layer.merge(
-              ManagedPolicy.layerTest(),
-              layerServerConfig({
-                tailnetSignIn: { logins: ["Alice@example.com"], origins: [], proxyUid: 0 },
-              }),
-            ),
+            layerServerConfig({
+              tailnetSignIn: { logins: ["Alice@example.com"], origins: [], proxyUid: 0 },
+            }),
           ),
         );
-
-        const remaining = (yield* sessions.listActive()).map((session) => session.sessionId);
+        const remaining = yield* activeIds;
         assert.include(remaining, alice.sessionId);
         assert.notInclude(remaining, bob.sessionId);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
