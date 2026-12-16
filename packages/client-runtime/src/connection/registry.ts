@@ -102,7 +102,7 @@ interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
-  readonly onlyIfNew?: boolean;
+  readonly unlessRemoved?: boolean;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
 
@@ -771,8 +771,8 @@ export const make = Effect.gen(function* () {
           if (stored.length > 0) return yield* installStoredLocked(environmentId, stored);
         }
         if (
-          options?.onlyIfNew === true &&
-          (previous !== undefined || (yield* storage.listRemoved).includes(environmentId))
+          options?.unlessRemoved === true &&
+          (yield* storage.listRemoved).includes(environmentId)
         ) {
           return false;
         }
