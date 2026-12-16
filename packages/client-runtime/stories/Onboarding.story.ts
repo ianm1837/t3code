@@ -1,4 +1,5 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import { AuthTailnetIdentityTokenType } from "@t3tools/contracts/auth";
 import { describe, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";
@@ -162,7 +163,7 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
 
         Auth.setIdentity(relayHost, null, { origin: "http://192.168.1.44:3773" }),
         Onboarding.pairDirectly(relayHost),
-        Onboarding.expectRoutes(relayHost, { pairedOverConnect: true }),
+        Onboarding.expectRoutes(relayHost, { pairedOver: "t3-connect" }),
       );
     },
   );
@@ -448,6 +449,47 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
           httpBaseUrl: "http://192.168.1.89:3773",
           wsBaseUrl: "ws://192.168.1.89:3773",
         }),
+      );
+    },
+  );
+
+  it.effect(
+    "signs in to a listed Tailscale server once with a key-bound session and leaves a removed one alone",
+    () => {
+      const box = Story.Host.define("env-tailnet", {
+        label: "Tailnet Box",
+        httpBaseUrl: "https://box.tailnet.ts.net",
+        dpopEnabled: true,
+        capabilities: { repositoryIdentity: true, connectionProbe: true, tailnetSignIn: true },
+      });
+
+      return Story.make({
+        name: "tailnet-sign-in-once-and-removal",
+        connection: { tailnetServers: ["https://box.tailnet.ts.net/"] },
+        hosts: [box],
+      })(
+        Story.advance("10 seconds"),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+        Onboarding.expectTokenExchangeRequest(box, {
+          subjectToken: box.environmentId,
+          subjectTokenType: AuthTailnetIdentityTokenType,
+          keyBound: true,
+          clientLabel: "Test Client",
+        }),
+        Onboarding.expectRoutes(box, { pairedOver: "tailnet" }),
+        Onboarding.expectStorage(box, {
+          routeCount: 1,
+          credential: { tag: "DpopConnectionCredential" },
+        }),
+
+        Auth.rememberCounts(box),
+        Onboarding.expectTailnetSkipped(box),
+        Auth.expectCounts(box, { hostHttpRequestsDelta: 0 }),
+
+        Story.Client.remove(box),
+        Onboarding.expectTailnetSkipped(box),
+        Auth.expectCounts(box, { descriptorFetchesDelta: 1, tokenExchangesDelta: 0 }),
+        Auth.expectRegistryState({ absent: [box], removedTombstones: [box] }),
       );
     },
   );

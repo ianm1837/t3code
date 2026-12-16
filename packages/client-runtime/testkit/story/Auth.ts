@@ -270,6 +270,12 @@ export const Auth = {
     );
   },
 
+  dropDirectDpop(ref: HostRef): StoryStep {
+    return doStep(`drop direct DPoP credential for ${ref.environmentId}`, (state) => {
+      expect(state.storage.credentials.delete(defaultConnectionId(ref))).toBe(true);
+    });
+  },
+
   setRelayDpop(
     ref: HostRef,
     update: null | { readonly accessToken?: string; readonly expiresInMs?: number },
