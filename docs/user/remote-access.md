@@ -61,6 +61,7 @@ A Linux host published with Tailscale HTTPS can sign in your own tailnet devices
 Turn it on with environment variables on the host's server, then restart it:
 
 - `T3CODE_TAILNET_SIGN_IN`: the Tailscale logins to sign in, separated by commas (e.g. `you@example.com`). Every device signed in to Tailscale as one of these logins gets full access, including agents running on those devices.
+- `T3CODE_TAILNET_SIGN_IN_TAGS` (optional): tagged devices that sign in as one of those logins, as `tag=login` pairs separated by commas (e.g. `tag:person-me=you@example.com`). A device that joined Tailscale with a tag instead of a login needs this. It must carry only that tag.
 - `T3CODE_TAILNET_SIGN_IN_ORIGINS` (optional): other web addresses allowed to sign in here, separated by commas. Add the `https://….ts.net` address of each other host whose web app should connect to this one.
 - `T3CODE_TAILNET_PROXY_UID` (optional): the user ID `tailscaled` runs as, if not root.
 

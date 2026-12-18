@@ -61,6 +61,7 @@ export interface ServerDerivedPaths {
 
 export interface TailnetSignInConfig {
   readonly logins: ReadonlyArray<string>;
+  readonly tagLogins?: ReadonlyArray<{ readonly tag: string; readonly login: string }>;
   readonly origins: ReadonlyArray<string>;
   readonly proxyUid: number;
 }
