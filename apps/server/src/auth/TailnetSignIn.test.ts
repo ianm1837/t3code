@@ -8,9 +8,20 @@ const TCP_HEADER =
 const tcpRow = (uid: number) =>
   `   0: 0100007F:C738 0100007F:0EBD 01 00000000:00000000 00:00000000 00000000 ${uid} 0 4242 1`;
 
+const TAGS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "100.100.1.2": ["tag:person-alice"],
+  "100.100.1.3": ["tag:server"],
+  "100.100.1.4": ["tag:person-alice", "tag:server"],
+  "100.100.1.5": ["tag:person-mallory"],
+};
+
 const base = {
   config: {
     logins: ["Alice@Example.com", "josé@example.com"],
+    tagLogins: [
+      { tag: "tag:person-alice", login: "alice@example.com" },
+      { tag: "tag:person-mallory", login: "mallory@example.com" },
+    ],
     origins: ["https://other.tail1234.ts.net"],
     proxyUid: 0,
   },
@@ -24,6 +35,7 @@ const base = {
   readLocalAddresses: Effect.succeed(new Set(["127.0.0.1", "100.64.0.1"])),
   readServeRoutes: () =>
     Effect.succeed([{ servePort: 443, mount: "/", host: "host.tail1234.ts.net" }]),
+  readNodeTags: (ip: string) => Effect.succeed(TAGS[ip] ?? []),
   headers: {
     "x-forwarded-for": "100.100.1.2",
     "x-forwarded-host": "host.tail1234.ts.net",
@@ -67,6 +79,11 @@ describe("evaluateTailnetSignIn", () => {
         "x-forwarded-for": "fd7a:115c:a1e0::1",
       }),
       login: "josé@example.com",
+    },
+    {
+      name: "a tagged device whose tag names an allowlisted login",
+      input: withHeaders({ "tailscale-user-login": undefined }),
+      login: "alice@example.com",
     },
   ])("signs in with $name", ({ input, login }) =>
     Effect.gen(function* () {
@@ -142,9 +159,35 @@ describe("evaluateTailnetSignIn", () => {
       reason: "login",
     },
     {
-      name: "a tagged device sends no login",
-      input: withHeaders({ "tailscale-user-login": undefined }),
+      name: "a tagged device's tag names nobody",
+      input: withHeaders({ "tailscale-user-login": undefined, "x-forwarded-for": "100.100.1.3" }),
       reason: "login",
+    },
+    {
+      name: "a tagged device carries a second tag",
+      input: withHeaders({ "tailscale-user-login": undefined, "x-forwarded-for": "100.100.1.4" }),
+      reason: "login",
+    },
+    {
+      name: "a tag names a login that is not allowlisted",
+      input: withHeaders({ "tailscale-user-login": undefined, "x-forwarded-for": "100.100.1.5" }),
+      reason: "login",
+    },
+    {
+      name: "tags are not configured",
+      input: {
+        config: { ...base.config, tagLogins: [] },
+        ...withHeaders({ "tailscale-user-login": undefined }),
+      },
+      reason: "login",
+    },
+    {
+      name: "another user's process forged a tagged device's request",
+      input: {
+        readTcpTables: Effect.succeed([`${TCP_HEADER}\n${tcpRow(1000)}`]),
+        ...withHeaders({ "tailscale-user-login": undefined }),
+      },
+      reason: "proxy_owner",
     },
     {
       name: "the login is a malformed encoded word",
