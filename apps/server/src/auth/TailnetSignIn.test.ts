@@ -114,6 +114,14 @@ describe("evaluateTailnetSignIn", () => {
       reason: "tunnel",
     },
     {
+      name: "Tailscale Funnel carried it from the public internet",
+      input: withHeaders({
+        "tailscale-funnel-request": "?1",
+        "tailscale-user-login": undefined,
+      }),
+      reason: "tunnel",
+    },
+    {
       name: "the peer is not loopback",
       input: {
         connection: {
