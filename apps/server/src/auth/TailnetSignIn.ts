@@ -19,7 +19,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
-import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
@@ -57,6 +56,7 @@ export class TailnetSignInRefusedError extends Schema.TaggedError<TailnetSignInR
 }
 
 const SERVE_STATUS_TTL = Duration.seconds(5);
+const NODE_TAGS_TTL = Duration.seconds(5);
 
 const ENCODED_WORD = /^=\?utf-8\?q\?([^?]*)\?=$/i;
 
@@ -155,7 +155,9 @@ export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(functio
 }) {
   if (config === undefined || config.logins.length === 0) return yield* refuse("disabled");
   if (!remoteClientsAllowed) return yield* refuse("policy");
-  if (headers["cf-ray"] !== undefined) return yield* refuse("tunnel");
+  if (headers["cf-ray"] !== undefined || headers["tailscale-funnel-request"] !== undefined) {
+    return yield* refuse("tunnel");
+  }
   if (connection === undefined || !isLoopbackIpAddress(connection.remote.address)) {
     return yield* refuse("peer_not_loopback");
   }
@@ -214,7 +216,11 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const addresses = yield* HostProcess.Addresses;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const nodeTags = yield* Cache.make({
+    capacity: 64,
+    timeToLive: NODE_TAGS_TTL,
+    lookup: readTailscaleNodeTags,
+  });
   const serveRoutes = yield* Cache.make({
     capacity: 8,
     timeToLive: SERVE_STATUS_TTL,
@@ -243,12 +249,7 @@ const make = Effect.gen(function* () {
           Cache.get(serveRoutes, `${target.address}:${target.port}`).pipe(
             Effect.orElseSucceed(() => undefined),
           ),
-        readNodeTags: (ip) =>
-          readTailscaleNodeTags(ip).pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.provideService(HostProcess.Platform, platform),
-            Effect.orElseSucceed(() => []),
-          ),
+        readNodeTags: (ip) => Cache.get(nodeTags, ip).pipe(Effect.orElseSucceed(() => [])),
       });
     },
     Effect.tapError((error) =>
