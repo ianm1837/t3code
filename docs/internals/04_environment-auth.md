@@ -144,7 +144,7 @@ model.
   the headers only when the loopback connection belongs to the proxy's OS user (root by default),
   read from `/proc/net/tcp`, so any other platform or an unreadable owner refuses; no Cloudflare
   mark is present; `X-Forwarded-For` is one tailnet address that is not this machine's own (the
-  server calling its own `ts.net` name); the decoded login is allowlisted; the `Origin` is
+  server calling its own `ts.net` name); the decoded login, or the login `T3CODE_TAILNET_SIGN_IN_TAGS` gives a tagged device, is allowlisted; the `Origin` is
   absent, this server, the desktop app, or a configured origin; and `tailscale serve status`
   shows no TCP forward to the server's port. tailscaled opens raw TCP forwards (`--tcp`,
   `--tls-terminated-tcp`, Funnel TCP) as the same user and passes the client's bytes through, so

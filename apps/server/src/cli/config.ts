@@ -123,7 +123,7 @@ const EnvServerConfig = Config.all({
     Config.map((entries) =>
       entries.flatMap((entry) => {
         const [, tag, login] = /^(tag:[a-z][a-z0-9-]*)=([^\s=]+)$/i.exec(entry) ?? [];
-        return tag === undefined || login === undefined ? [] : [{ tag, login }];
+        return tag === undefined || login === undefined ? [] : [{ tag: tag.toLowerCase(), login }];
       }),
     ),
   ),
