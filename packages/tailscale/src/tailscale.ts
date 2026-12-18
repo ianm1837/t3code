@@ -37,7 +37,7 @@ const tailscaleCommandForPlatform = (platform: NodeJS.Platform): "tailscale" | "
 
 const TailscaleCommandContext = {
   executable: Schema.Literals(["tailscale", "tailscale.exe"]),
-  subcommand: Schema.Literals(["status", "serve", "debug"]),
+  subcommand: Schema.Literals(["status", "serve", "debug", "whois"]),
   argumentCount: Schema.Number,
 };
 
@@ -246,7 +246,7 @@ export const parseTailscaleStatus = (
   );
 
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
-  subcommand: "status" | "serve" | "debug",
+  subcommand: "status" | "serve" | "debug" | "whois",
   args: readonly string[],
   timeout: Duration.Duration = TAILSCALE_STATUS_TIMEOUT,
 ) {
@@ -312,6 +312,22 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
 export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--json"]).pipe(
   Effect.flatMap(parseTailscaleStatus),
 );
+
+const TailscaleWhoisJson = Schema.Struct({
+  Node: Schema.Struct({ Tags: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))) }),
+});
+
+const decodeTailscaleWhoisJson = Schema.decodeEffect(Schema.fromJsonString(TailscaleWhoisJson));
+
+export const readTailscaleNodeTags = (ip: string) =>
+  readTailscaleOutput("whois", ["whois", "--json", ip]).pipe(
+    Effect.flatMap((output) =>
+      decodeTailscaleWhoisJson(output).pipe(
+        Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
+      ),
+    ),
+    Effect.map((whois) => whois.Node.Tags ?? []),
+  );
 
 const TailscaleExitNodeJson = Schema.Struct({
   ExitNodeStatus: Schema.optional(Schema.Struct({ Online: Schema.optional(Schema.Unknown) })),

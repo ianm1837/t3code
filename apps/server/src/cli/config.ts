@@ -119,6 +119,14 @@ const EnvServerConfig = Config.all({
   devAllowedOrigins: commaSeparatedConfig("T3CODE_DEV_ALLOWED_ORIGINS"),
   tailnetSignInLogins: commaSeparatedConfig("T3CODE_TAILNET_SIGN_IN"),
   tailnetSignInOrigins: commaSeparatedConfig("T3CODE_TAILNET_SIGN_IN_ORIGINS"),
+  tailnetSignInTagLogins: commaSeparatedConfig("T3CODE_TAILNET_SIGN_IN_TAGS").pipe(
+    Config.map((entries) =>
+      entries.flatMap((entry) => {
+        const [, tag, login] = /^(tag:[a-z][a-z0-9-]*)=([^\s=]+)$/i.exec(entry) ?? [];
+        return tag === undefined || login === undefined ? [] : [{ tag, login }];
+      }),
+    ),
+  ),
   tailnetProxyUid: Config.Int("T3CODE_TAILNET_PROXY_UID").pipe(Config.withDefault(0)),
   noBrowser: Config.Boolean("T3CODE_NO_BROWSER").pipe(
     Config.option,
@@ -519,6 +527,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       : {
           tailnetSignIn: {
             logins: env.tailnetSignInLogins,
+            tagLogins: env.tailnetSignInTagLogins,
             origins: env.tailnetSignInOrigins,
             proxyUid: env.tailnetProxyUid,
           },

@@ -6,7 +6,11 @@ import {
   procNetTcpConnectionOwner,
   type TcpConnectionEnd,
 } from "@t3tools/shared/procNetTcp";
-import { readTailscaleServeRoutesTo, type TailscaleServeRoute } from "@t3tools/tailscale";
+import {
+  readTailscaleNodeTags,
+  readTailscaleServeRoutesTo,
+  type TailscaleServeRoute,
+} from "@t3tools/tailscale";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -15,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
@@ -132,6 +137,7 @@ export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(functio
   readTcpTables,
   readLocalAddresses,
   readServeRoutes,
+  readNodeTags,
 }: {
   readonly config: ServerConfig.TailnetSignInConfig | undefined;
   readonly remoteClientsAllowed: boolean;
@@ -145,6 +151,7 @@ export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(functio
   readonly readServeRoutes: (
     target: TcpConnectionEnd,
   ) => Effect.Effect<ReadonlyArray<TailscaleServeRoute> | undefined>;
+  readonly readNodeTags: (ip: string) => Effect.Effect<ReadonlyArray<string>>;
 }) {
   if (config === undefined || config.logins.length === 0) return yield* refuse("disabled");
   if (!remoteClientsAllowed) return yield* refuse("policy");
@@ -160,10 +167,13 @@ export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(functio
   ) {
     return yield* refuse("forwarded_for");
   }
-  const login = decodeTailscaleUserLogin(headers["tailscale-user-login"])?.toLowerCase();
-  if (login === undefined || !config.logins.some((allowed) => allowed.toLowerCase() === login)) {
-    return yield* refuse("login");
-  }
+  const isAllowedLogin = (login: string | undefined): login is string =>
+    login !== undefined && config.logins.some((allowed) => allowed.toLowerCase() === login);
+  const tagLogins = config.tagLogins ?? [];
+  const sentLogin = headers["tailscale-user-login"];
+  const userLogin = decodeTailscaleUserLogin(sentLogin)?.toLowerCase();
+  const needsTag = sentLogin === undefined && tagLogins.length > 0;
+  if (!needsTag && !isAllowedLogin(userLogin)) return yield* refuse("login");
   if (!isAllowedOrigin({ headers, extraOrigins: config.origins })) return yield* refuse("origin");
   if (platform !== "linux") return yield* refuse("proxy_owner");
   const proxyOwner = procNetTcpConnectionOwner({
@@ -181,6 +191,11 @@ export const evaluateTailnetSignIn = Effect.fn("TailnetSignIn.evaluate")(functio
   const routes = yield* readServeRoutes(connection.local);
   if (routes === undefined) return yield* refuse("serve_status");
   if (routes.some((route) => route.mount === undefined)) return yield* refuse("tcp_forward");
+  const tags = needsTag ? yield* readNodeTags(forwardedFor) : [];
+  const login = needsTag
+    ? tagLogins.find(({ tag }) => tags.length === 1 && tags[0] === tag)?.login.toLowerCase()
+    : userLogin;
+  if (!isAllowedLogin(login)) return yield* refuse("login");
   return { login, ip: forwardedFor } satisfies TailnetIdentity;
 });
 
@@ -199,6 +214,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const addresses = yield* HostProcess.Addresses;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serveRoutes = yield* Cache.make({
     capacity: 8,
     timeToLive: SERVE_STATUS_TTL,
@@ -226,6 +242,12 @@ const make = Effect.gen(function* () {
         readServeRoutes: (target) =>
           Cache.get(serveRoutes, `${target.address}:${target.port}`).pipe(
             Effect.orElseSucceed(() => undefined),
+          ),
+        readNodeTags: (ip) =>
+          readTailscaleNodeTags(ip).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.orElseSucceed(() => []),
           ),
       });
     },
