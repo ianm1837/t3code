@@ -156,7 +156,8 @@ model.
   included. Revoking a tailnet session does not keep the device out, because it signs in again;
   take the login off the allowlist, which ends its sessions at the next start. Renewal does not
   check Tailscale again, so removing a device from the tailnet keeps it out only while the server
-  is reachable through Serve alone.
+  is reachable through Serve alone, which it is not
+  [while T3 Connect is on](./06_t3-connect.md).
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

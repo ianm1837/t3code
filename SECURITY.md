@@ -104,7 +104,8 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
   That check is cached for a few seconds; a forward added within the window is
   trusted until it lapses. Renewal does not check Tailscale again, so removing a
   device from the tailnet keeps it out only while the server is reachable
-  through Serve alone.
+  through Serve alone. T3 Connect ends that: its tunnel reaches the server, and
+  the server then also listens on its LAN addresses unless `T3CODE_HOST` is set.
 - Rendered Markdown loads remote images and media from the host its author
   names, so that host learns the reader's network address and when the content
   was shown. A page in a preview tab can likewise start a download, as it can
