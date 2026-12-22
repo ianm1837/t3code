@@ -68,7 +68,8 @@ login nor a socket handshake authorizes an RPC. Check each method in
   included. Revoking a tailnet session does not keep the device out, because it signs in again;
   take the login off the allowlist, which ends its sessions at the next start. Renewal does not
   check Tailscale again, so removing a device from the tailnet keeps it out only while the server
-  is reachable through Serve alone.
+  is reachable through Serve alone, which it is not
+  [while T3 Connect is on](./06_t3-connect.md).
 
 ### Desktop frontend selection
 
