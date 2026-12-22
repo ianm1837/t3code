@@ -751,7 +751,7 @@ export const makeAgentActivityPublisher = Effect.fn("AgentActivityPublisher.make
         cancelPublishRetries,
         resetPublishedConnection,
         secrets
-          .remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)
+          .remove(sink.pendingRemovalsSecret)
           .pipe(
             Effect.catch((error) =>
               Effect.logWarning("failed to clear pending agent activity removals", { error }),

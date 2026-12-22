@@ -74,6 +74,9 @@ import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.t
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as AgentActivityPush from "./push/AgentActivityPush.ts";
+import * as ApnsSender from "./push/ApnsSender.ts";
+import * as ApnsTransport from "./push/ApnsTransport.ts";
+import * as PushDeviceRegistry from "./push/PushDeviceRegistry.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -406,14 +409,12 @@ const layerStartupDependencies = (options: {
       Layer.provide(layerAuth),
       Layer.provide(layerCoreBase),
     ),
-    Layer.succeed(
-      AgentActivityPush.AgentActivityPush,
-      AgentActivityPush.AgentActivityPush.of({
-        publishThread: () => Effect.void,
-        drain: Effect.void,
-        requestCatchUp: () => Effect.void,
-        start: () => Effect.void,
-      }),
+    AgentActivityPush.layer.pipe(
+      Layer.provide(PushDeviceRegistry.layer),
+      Layer.provide(ApnsSender.layer.pipe(Layer.provide(ApnsTransport.layer))),
+      Layer.provide(layerProjectService),
+      Layer.provide(layerAuth),
+      Layer.provide(layerCoreBase),
     ),
     Layer.succeed(
       ThreadLaunch.ThreadLaunchService,
