@@ -1274,6 +1274,7 @@ it.effect.each([
                       ordinal: trackedRun.ordinal + 1,
                       status: "completed",
                       userMessageId: switchMessageId,
+                      manualContinuationOfRunId: trackedRun.id,
                     }),
                   },
                   {
