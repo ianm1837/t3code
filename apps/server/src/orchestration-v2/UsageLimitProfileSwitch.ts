@@ -29,7 +29,7 @@ export function profileSwitchPrompt({ from, to }: { from: string; to: string }) 
   return `The ${from} profile hit its usage limit, so this thread now runs on the ${to} profile. Continue all of your work where you left off, including any subagents or background tasks that were running; start again any that did not finish. Nothing else changed, so keep going without stopping to check in or ask for confirmation.`;
 }
 
-export const profileSwitchMessageId = ({ threadId, runId }: { threadId: ThreadId; runId: RunId }) =>
+const profileSwitchMessageId = ({ threadId, runId }: { threadId: ThreadId; runId: RunId }) =>
   MessageId.make(`limit-switch:${threadId}:${runId}`);
 
 export function profileSwitchCommand({
