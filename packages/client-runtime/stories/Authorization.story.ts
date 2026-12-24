@@ -1,4 +1,3 @@
-import { AuthTailnetIdentityTokenType } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -20,6 +19,7 @@ import {
   type StoryStep,
 } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
+import { AuthTailnetIdentityTokenType } from "@t3tools/contracts/auth";
 
 const { Auth, HttpAuth, Onboarding } = Story;
 
