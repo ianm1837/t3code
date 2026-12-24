@@ -64,6 +64,7 @@
     "./providerUsageLimits": "./src/providerUsageLimits.ts",
     "./pullRequest": "./src/pullRequest.ts",
     "./pullRequestReviewGuide": "./src/pullRequestReviewGuide.ts",
+    "./pushDevices": "./src/pushDevices.ts",
     "./readAloud": "./src/readAloud.ts",
     "./relay": "./src/relay.ts",
     "./relayClient": "./src/relayClient.ts",

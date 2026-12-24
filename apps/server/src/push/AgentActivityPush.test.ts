@@ -1,13 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  EnvironmentId,
-  EventId,
-  ThreadId,
-  type AuthClientSession,
-  type PushAlertPreferences,
-} from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AuthClientSession } from "@t3tools/contracts/auth";
+import type { PushAlertPreferences } from "@t3tools/contracts/pushDevices";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
