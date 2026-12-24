@@ -2,11 +2,11 @@ import {
   authScopeRequiredResponse,
   AuthAccessTokenType,
   AuthAccessWriteScope,
-  AuthTailnetIdentityTokenType,
   AuthStandardClientScopes,
   AuthGrantScope,
   mcpClientScopes,
   type AuthEnvironmentScope,
+  AuthTailnetIdentityTokenType,
 } from "@t3tools/contracts/auth";
 import type { DpopFailureReason } from "@t3tools/contracts/baseSchemas";
 import {

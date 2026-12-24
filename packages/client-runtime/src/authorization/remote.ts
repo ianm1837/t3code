@@ -1,12 +1,12 @@
 import {
   AuthAccessTokenType,
   AuthEnvironmentBootstrapTokenType,
-  type AuthTailnetIdentityTokenType,
   AuthTokenExchangeGrantType,
   type AuthClientPresentationMetadata,
   type AuthEnvironmentScope,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  type AuthTailnetIdentityTokenType,
 } from "@t3tools/contracts/auth";
 import type { ClientConnectionMethod } from "@t3tools/contracts/baseSchemas";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
