@@ -28,7 +28,6 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import {
   ServerProvider,
   type ServerProviderSlashCommand,
-  type ServerProviderUsageLimits,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts/server";
 import {
@@ -38,6 +37,7 @@ import {
   ServerSettings,
   type ServerSettings as ContractServerSettings,
 } from "@t3tools/contracts/settings";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";

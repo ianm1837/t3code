@@ -4,7 +4,6 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as Cache from "effect/Cache";
-import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
