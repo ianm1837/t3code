@@ -1,8 +1,8 @@
 import type {
   PushAlertPreferences,
   PushThreadNotificationLevel,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pushDevices";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   RelayAgentActivityState,
   RelayAgentAwarenessPreferences,

@@ -3,14 +3,12 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type PushThreadNotificationLevel,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PushThreadNotificationLevel } from "@t3tools/contracts/pushDevices";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { supportsDirectPush } from "./capabilities";

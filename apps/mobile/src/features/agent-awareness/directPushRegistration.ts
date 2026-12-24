@@ -5,15 +5,14 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { AtomRegistry, type Atom } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type * as Atom from "effect/reactivity/Atom";
 import { AppState } from "react-native";
 import { getMessages, msg } from "gt-react-native";
-import {
-  EnvironmentAuthorizationError,
-  WS_METHODS,
-  type EnvironmentId,
-  type PushAlertPreferences,
-} from "@t3tools/contracts";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PushAlertPreferences } from "@t3tools/contracts/pushDevices";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 
 import { connectionAtomRuntime } from "../../connection/runtime";

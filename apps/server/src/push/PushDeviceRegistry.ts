@@ -1,6 +1,5 @@
 import {
   ApnsDeviceToken,
-  AuthSessionId,
   PushAlertPreferences,
   type PushDeviceRegisterResult,
   type PushDeviceRegistration,
@@ -8,9 +7,8 @@ import {
   PushThreadNotificationLevel,
   type PushThreadNotificationLevelEntry,
   type PushThreadNotificationLevelList,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pushDevices";
+import { AuthSessionId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { RelayApnsEnvironment } from "@t3tools/contracts/relay";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
