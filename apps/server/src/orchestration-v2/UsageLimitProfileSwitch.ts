@@ -1,17 +1,18 @@
 import {
   CommandId,
   MessageId,
-  isProviderAvailable,
-  resolveProjectProviderInstanceEnabled,
-  type ModelSelection,
-  type OrchestrationV2Command,
   type ProjectId,
-  type ProviderInstanceId,
   type RunId,
-  type ServerProvider,
-  type ServerSettings,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import {
   latestExecutedRun,
