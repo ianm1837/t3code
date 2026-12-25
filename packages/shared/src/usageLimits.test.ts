@@ -5,7 +5,6 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { collectLimitNotices } from "./usageLimitsCopy.ts";
 import {
   type LimitAccount,
   collectExternalUsageLinks,
