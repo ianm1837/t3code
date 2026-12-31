@@ -228,6 +228,14 @@ it.effect("asks for everything the relay would", () => {
     yield* refuses("another device's key", access_token, "other-key");
     yield* refuses("not a session", "garbage");
     yield* refuses("a client from before this", (yield* connect("")).access_token);
+    const tailnet = yield* auth.exchangeTailnetIdentityForAccessToken({
+      identity: { login: "alice@example.com", ip: "100.100.1.2" },
+      requestedScopes: undefined,
+      requestMetadata: { deviceType: "mobile" },
+      proofKeyThumbprint: DEVICE,
+      consumeProof: Effect.void,
+    });
+    yield* refuses("a Tailscale sign-in", tailnet.access_token);
     expect(world.outbound, "strangers can't make this host call out").toBe(0);
 
     const { sessionId } = yield* sessions.verify(access_token);
