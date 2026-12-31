@@ -584,7 +584,7 @@ function shownLimitRows(
   return shownRows;
 }
 
-export function failedProvidersShownElsewhere(
+function failedProvidersShownElsewhere(
   presentations: LimitPresentations,
 ): ReadonlySet<ServerProvider> {
   const resolveKey = limitAccountKeyResolver(presentations);
