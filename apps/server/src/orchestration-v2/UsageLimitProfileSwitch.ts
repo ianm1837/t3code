@@ -11,7 +11,10 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts/settings";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import {
@@ -184,6 +187,32 @@ export function selectionWithUsageLeft({
   return target === null ? selection : { ...selection, instanceId: target.instanceId };
 }
 
+const mayRetryItself = Effect.fn("UsageLimitProfileSwitch.mayRetryItself")(function* (
+  thread: OrchestrationV2AppThread,
+) {
+  if (thread.lineage.workflowStep === true) return false;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const visited = new Set<ThreadId>([thread.id]);
+  let { lineage } = thread;
+  while (
+    lineage.relationshipToParent === "subagent" &&
+    lineage.parentThreadId !== null &&
+    !visited.has(lineage.parentThreadId)
+  ) {
+    visited.add(lineage.parentThreadId);
+    const parent = yield* threads.getThreadShell(lineage.parentThreadId);
+    if (parent === null) return true;
+    if (
+      parent.settledOverride === "settled" ||
+      parent.archivedAt !== null ||
+      parent.deletedAt !== null
+    )
+      return false;
+    lineage = parent.lineage;
+  }
+  return true;
+});
+
 export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.switch")(function* ({
   threadId,
   runId,
@@ -216,7 +245,8 @@ export const switchProfileAfterUsageLimit = Effect.fn("UsageLimitProfileSwitch.s
   const latest = latestExecutedRun(runs);
   if (
     latest?.id !== runId ||
-    (thread.limitRecovery?.runId === runId && thread.limitRecovery.resetAt === resetAt)
+    (thread.limitRecovery?.runId === runId && thread.limitRecovery.resetAt === resetAt) ||
+    !(yield* mayRetryItself(thread))
   )
     return false;
   const providers = yield* registry.listInstances.pipe(

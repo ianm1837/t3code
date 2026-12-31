@@ -45,10 +45,10 @@ Change the rules in **Settings → Threads** or choose the thread title → **Au
 
 ## Resume after a usage limit
 
-Choose **Resume** in an empty composer after reset. If the provider gives a reset time, choose **Resume at reset** or **Snooze until reset**. Set defaults in **Settings → Threads**. With **Resume after usage limits** on, a limited thread, scheduled task, or workflow continues right away on another signed-in account of the same provider that has usage left, and otherwise resumes at the reset. A thread set to resume continues early once its usage readings show the used-up limit clearing. Choose **Cancel auto-resume** to stop retries.
+Choose **Resume** in an empty composer after reset. If the provider gives a reset time, choose **Resume at reset** or **Snooze until reset**. Set defaults in **Settings → Threads**. With **Resume after usage limits** on, a limited thread or scheduled task continues right away on another signed-in account of the same provider that has usage left, and otherwise resumes at the reset. A thread set to resume continues early once its usage readings show the used-up limit clearing. Choose **Cancel auto-resume** to stop retries.
 
 - **Delegated work** can wait up to five minutes for a known quota reset. For longer waits, the parent receives the limit and reset time. Settling or archiving the parent prevents automatic retries of its local subagents. A **Resume at reset** choice on the child still applies. Cancel a task you’ve replaced so it stays stopped.
-- **Workflow steps** follow the workflow’s retry policy. You can still choose **Resume at reset** on a specific step.
+- **Workflow steps** follow the workflow’s retry policy. You can still choose **Resume at reset** on a specific step. With **Resume after usage limits** on, a step that starts a new thread uses another signed-in account of the same provider when its own has no usage left.
 - **Scheduled tasks**: when a run of a **One thread, fresh session each run** task is resumed, after a usage limit or after **Stop**, it starts over from its prompt in a new session. Anything the run already did may happen again, and messages you sent it during that run are not sent again.
 
 ## Side chats

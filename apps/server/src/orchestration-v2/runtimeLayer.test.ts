@@ -8709,6 +8709,68 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     }),
   );
 
+  it.effect.each([
+    { name: "workflow-step", workflowStep: true, closed: undefined, switches: false },
+    { name: "closed-grandparent", workflowStep: false, closed: "grandparent", switches: false },
+    { name: "open-parents", workflowStep: false, closed: undefined, switches: true },
+  ] as const)("switches the profile of a limited $name thread: $switches", (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const events = yield* EventSink.EventSinkV2;
+      const { threadId, now, switchProfile } = yield* seedLimitedThread({
+        name: scenario.name,
+        stopped: false,
+      });
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      const parentId = ThreadId.make(`profile-switch:parent:${scenario.name}`);
+      const grandparentId = ThreadId.make(`profile-switch:grandparent:${scenario.name}`);
+      const root = {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: grandparentId,
+      };
+      const under = (parentThreadId: ThreadId) => ({
+        parentThreadId,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: grandparentId,
+      });
+      const write = (
+        type: "thread.created" | "thread.metadata-updated",
+        payload: typeof thread,
+      ) => ({
+        id: EventId.make(`profile-switch:lineage:${payload.id}`),
+        type,
+        threadId: payload.id,
+        occurredAt: now,
+        payload,
+      });
+      yield* events.write({
+        events: [
+          write("thread.created", {
+            ...thread,
+            id: grandparentId,
+            lineage: root,
+            ...(scenario.closed === "grandparent"
+              ? { settledOverride: "settled" as const, settledAt: now }
+              : {}),
+          }),
+          write("thread.created", { ...thread, id: parentId, lineage: under(grandparentId) }),
+          write("thread.metadata-updated", {
+            ...thread,
+            lineage: scenario.workflowStep
+              ? { ...thread.lineage, workflowStep: true }
+              : under(parentId),
+          }),
+        ],
+      });
+      assert.equal(yield* switchProfile, scenario.switches);
+      assert.lengthOf(
+        (yield* orchestrator.getThreadProjection(threadId)).runs,
+        scenario.switches ? 3 : 2,
+      );
+    }),
+  );
+
   it.effect("arms recovery once its profile switch was cancelled before it started", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
