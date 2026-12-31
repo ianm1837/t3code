@@ -23,6 +23,7 @@ import {
   CLAUDE_USAGE_RATE_LIMITED_MESSAGE,
   make,
 } from "./claudeAccountUsage.ts";
+import { claudeRateLimitEventToUpdate } from "./claudeUsageLimits.ts";
 
 const work = "a".repeat(64);
 const personal = "b".repeat(64);
@@ -240,6 +241,45 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ClaudeUsag
         yield* readLogin({ store, reason: "redemption" });
         expect(server.requests).toHaveLength(3);
       }),
+  );
+
+  it.effect("fills a turn window's missing reset from the reading until that reset passes", () =>
+    Effect.gen(function* () {
+      const weeklyReset = "1970-01-01T02:00:00.000Z";
+      const server = usageServer([
+        ok({
+          five_hour: { utilization: 0, resets_at: null },
+          seven_day: { utilization: 100, resets_at: weeklyReset },
+        }),
+      ]);
+      const store = yield* openStore({ dir: yield* tempDir, client: server.client });
+      yield* readLogin({ store });
+      const recordTurn = Effect.gen(function* () {
+        const update = claudeRateLimitEventToUpdate(
+          {
+            status: "allowed",
+            ...({
+              unifiedWindows: { five_hour: { utilization: 0.12 }, seven_day: { utilization: 0.9 } },
+            } as object),
+          },
+          { overageIncluded: undefined },
+        )!;
+        yield* store.record({ key: work, update: { ...update, checkedAt: yield* nowIso } });
+      });
+      const session = { id: "five_hour", kind: "session", label: "Session", usedPercent: 12 };
+      const weekly = { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 90 };
+
+      yield* TestClock.adjust("1 minute");
+      yield* recordTurn;
+      expect((yield* limits({ store })).windows).toEqual([
+        { ...session, resetsAt: weeklyReset },
+        { ...weekly, windowDurationMins: 10080, resetsAt: weeklyReset },
+      ]);
+
+      yield* TestClock.adjust("2 hours");
+      yield* recordTurn;
+      expect((yield* limits({ store })).windows).toEqual([session, weekly]);
+    }),
   );
 
   it.effect("keeps turn windows newer than an endpoint read that was already in flight", () =>

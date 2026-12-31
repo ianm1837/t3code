@@ -1136,6 +1136,14 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const withToken = yield* instance!.snapshot.refresh;
         expect(withToken.usageLimits?.windows).toHaveLength(0);
         expect(withToken.usageLimits?.resetCredits).toBeUndefined();
+        const live = { id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 63 } as const;
+        yield* instance!.snapshot.applyUsageLimits({
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+          windows: [live],
+        });
+        expect((yield* instance!.snapshot.getSnapshot).usageLimits?.windows).toEqual([live]);
+        expect(usageReads()).toBe(1);
+
         yield* fs.remove(path.join(homePath, "settings.json"));
 
         yield* mutator.reconcile({ [instanceId]: entry });
@@ -1143,6 +1151,31 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(revoked.usageLimits?.needsUsageAccess).toBe(true);
         expect(revoked.usageLimits?.resetCredits).toBeUndefined();
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)("reads the saved login on the refresh that finds a token gone", () =>
+    Effect.gen(function* () {
+      const { registry, instanceId, entry, usageReads } = yield* makeClaudeResetRegistry({
+        usageAccess: "allowed",
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const settings = path.join((entry.config as ClaudeSettings).homePath, "settings.json");
+      yield* fs.writeFileString(
+        settings,
+        JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: "fake-token" } }),
+      );
+      const instance = yield* registry.getInstance(instanceId);
+      yield* instance!.snapshot.refresh;
+      expect((yield* requestUsage(instance!)).usageLimits?.windows).toEqual([]);
+      expect(usageReads()).toBe(0);
+
+      yield* fs.remove(settings);
+      const saved = yield* requestUsage(instance!);
+      expect(usageReads()).toBe(1);
+      expect(saved.usageLimits?.windows[0]?.usedPercent).toBe(100);
+      expect(saved.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
   it.live.skipIf(windowsHost)("refreshes Claude usage after redeeming a reset", () =>
@@ -1491,10 +1524,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const refreshed = yield* instance.snapshot.refresh;
         yield* instance.snapshot.refreshUsage!();
         const afterUsage = yield* instance.snapshot.getSnapshot;
-        expect([refreshed.auth.email, afterUsage.auth.email]).toEqual([
-          "test@example.com",
-          "test@example.com",
-        ]);
+        expect([refreshed.auth.email, afterUsage.auth.email]).toEqual([undefined, undefined]);
         expect(afterUsage.usageLimits?.credentialFingerprint).toBeUndefined();
         expect(
           logins.requests.filter((request) => request.startsWith("/api/oauth/profile")),

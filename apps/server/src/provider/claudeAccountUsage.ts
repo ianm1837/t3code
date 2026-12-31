@@ -319,6 +319,27 @@ const afterSuccess = ({
   };
 };
 
+const withKnownReset = ({
+  window,
+  kept,
+  readAt,
+}: {
+  readonly window: ServerProviderUsageWindow;
+  readonly kept: ServerProviderUsageWindow;
+  readonly readAt: number;
+}): ServerProviderUsageWindow =>
+  window.resetsAt !== undefined ||
+  kept.resetsAt === undefined ||
+  Date.parse(kept.resetsAt) <= readAt
+    ? window
+    : {
+        ...window,
+        resetsAt: kept.resetsAt,
+        ...(kept.windowDurationMins === undefined
+          ? {}
+          : { windowDurationMins: kept.windowDurationMins }),
+      };
+
 const newestWindows = ({
   stored,
   windows,
@@ -335,7 +356,11 @@ const newestWindows = ({
   return [
     ...windows.map((window) => {
       const kept = byId.get(window.id);
-      return kept && kept.readAt > readAt ? kept : { window, readAt };
+      if (kept && kept.readAt > readAt) return kept;
+      return {
+        window: kept && !replace ? withKnownReset({ window, kept: kept.window, readAt }) : window,
+        readAt,
+      };
     }),
     ...stored.filter(
       (entry) => !incomingIds.has(entry.window.id) && (!replace || entry.readAt > readAt),

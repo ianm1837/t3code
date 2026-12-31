@@ -1,10 +1,10 @@
-import { needsUsageAccessLimits } from "@t3tools/provider-core/server/usageLimits";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -18,8 +18,11 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { applyUsageLimitsUpdate, usageCredentialKeys } from "@t3tools/provider-core/server/usageLimits";
-import * as Clock from "effect/Clock";
+import {
+  applyUsageLimitsUpdate,
+  needsUsageAccessLimits,
+  usageCredentialKeys,
+} from "@t3tools/provider-core/server/usageLimits";
 
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -269,7 +272,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.orElseSucceed(() => undefined),
         );
     const keychainItem =
-      (yield* HostProcess.Platform) === "darwin"
+      platform === "darwin"
         ? yield* claudeKeychainItem({
             storageDir: secureStorageDir
               ? (processEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? secureStorageDir)
@@ -707,6 +710,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.fnUntraced(function* (next) {
           if (next.key !== credential.key) {
             yield* Ref.set(lastGoodCapabilities, undefined);
+            yield* Ref.set(lastProbedCapabilities, undefined);
             yield* Cache.invalidateAll(capabilitiesProbeCache);
           }
           credential = next;
@@ -723,7 +727,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               processEnv,
               stateDir,
               catalog,
-              (version) => readUsage({ version, read: undefined }),
+              (version) =>
+                UsageRefreshRequested.pipe(
+                  Effect.flatMap((requested) =>
+                    readUsage({ version, read: requested ? "limitsView" : undefined }),
+                  ),
+                ),
             ),
           ),
           Effect.tap((provider) =>
