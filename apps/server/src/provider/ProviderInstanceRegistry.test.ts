@@ -26,6 +26,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1450,6 +1451,49 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           personalSnapshot.usageLimits?.credentialFingerprint,
         );
         expect(logins.usageRequests()).toEqual([]);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
+  it.live.skipIf(windowsHost)(
+    "gives two Claude instances on one secure-storage login one Limits row, readable or not",
+    () =>
+      Effect.gen(function* () {
+        const logins = yield* makeSharedConfigLogins();
+        const rowsWith = Effect.fnUntraced(function* (usageAccess: "allowed" | undefined) {
+          const entry: ProviderInstanceConfig = {
+            ...logins.instance({ separate: true }),
+            ...(usageAccess ? { usageAccess } : {}),
+          };
+          const { registry } = yield* makeProviderInstanceRegistry({
+            drivers: [ClaudeDriver],
+            configMap: {
+              [ProviderInstanceId.make("claude_first")]: entry,
+              [ProviderInstanceId.make("claude_second")]: entry,
+            },
+          }).pipe(Effect.provideService(HttpClient.HttpClient, logins.client));
+          const providers = yield* Effect.forEach(yield* registry.listInstances, (instance) =>
+            Effect.gen(function* () {
+              yield* instance.snapshot.refresh;
+              yield* instance.snapshot.applyUsageLimits({
+                checkedAt: DateTime.formatIso(yield* DateTime.now),
+                windows: [{ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 48 }],
+              });
+              return yield* instance.snapshot.getSnapshot;
+            }),
+          );
+          const accounts = collectLimitAccounts(
+            new Map([
+              [
+                EnvironmentId.make("env"),
+                { entry: { target: { label: "env" } }, serverConfig: { providers } },
+              ],
+            ]),
+          );
+          return [providers.length, accounts.length];
+        });
+
+        expect(yield* rowsWith("allowed")).toEqual([2, 1]);
+        expect(yield* rowsWith(undefined)).toEqual([2, 1]);
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
   );
 
