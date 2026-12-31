@@ -107,10 +107,13 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
     prefix: "t3-sched-test-",
   }).pipe(Layer.provide(layerNode));
   const layerServerSettings = ServerSettings.layerTest(options.settings);
-  const layerProviderInstances =
-    options.providerInstances === undefined
-      ? ProviderInstanceRegistry.layerEmpty
-      : Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(options.providerInstances);
+  const layerProviderInstances = Layer.effect(
+    ProviderInstanceRegistry.ProviderInstanceRegistry,
+    Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) => ({
+      ...empty,
+      ...options.providerInstances,
+    })),
+  ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty));
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(layerNode));
   const layerGit = GitVcsDriver.layer.pipe(
