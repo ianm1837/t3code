@@ -421,6 +421,7 @@ const layerStartupDependencies = (options: {
       Layer.provide(ApnsSender.layer.pipe(Layer.provide(ApnsTransport.layer))),
       Layer.provide(layerProjectService),
       Layer.provide(layerAuth),
+      Layer.provide(layerBackgroundPolicy),
       Layer.provide(layerCoreBase),
     ),
     Layer.succeed(

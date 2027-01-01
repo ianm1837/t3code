@@ -18,7 +18,6 @@ import * as Stream from "effect/Stream";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
@@ -262,12 +261,8 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sink = yield* makeApnsSink;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const projects = yield* ProjectService.ProjectService;
-    const publisher = yield* AgentAwarenessRelay.makeAgentActivityPublisher({
-      sink,
-      threads,
-      projects,
-    });
+    const source = yield* AgentAwarenessRelay.makeSource;
+    const publisher = yield* AgentAwarenessRelay.makeAgentActivityPublisher({ ...source, sink });
     const pruneThreadLevels = yield* makeThreadLevelPruning(threads);
     return AgentActivityPush.of({
       ...publisher,
