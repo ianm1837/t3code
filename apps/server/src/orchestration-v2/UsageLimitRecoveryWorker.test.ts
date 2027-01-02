@@ -16,6 +16,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { applyUsageLimitsUpdate } from "@t3tools/provider-core/server/usageLimits";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Clock from "effect/Clock";
@@ -230,10 +231,20 @@ it.effect.each([
     rereads: [[100], [20]],
     manualSnooze: true,
   },
+  {
+    name: "keeps its reset when the early resume was refused for good",
+    readings: [[100], [0]],
+    refusedForGood: true,
+  },
+  {
+    name: "moves to another profile once and ignores a later refill",
+    readings: [[100], [0]],
+    switches: true,
+  },
 ])("a thread armed until the reset $name", (row) =>
   Effect.gen(function* () {
     const { readings, rereads, streamed, refusedWithoutReset, newLimit, manualSnooze } = row;
-    const { betweenSweeps, waits } = row;
+    const { betweenSweeps, waits, refusedForGood, switches } = row;
     const now = yield* DateTime.now;
     const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 4 }));
     const driver = ProviderDriverKind.make("codex");
@@ -275,6 +286,42 @@ it.effect.each([
       ]);
       if (settle) yield* TestClock.adjust("10 seconds");
     });
+    const otherInstanceId = ProviderInstanceId.make("codex_other");
+    const layerInstances = Layer.effect(
+      ProviderInstanceRegistry.ProviderInstanceRegistry,
+      Effect.map(ProviderInstanceRegistry.ProviderInstanceRegistry, (empty) => ({
+        ...empty,
+        listInstances: Effect.succeed(
+          (switches ? [instanceId, otherInstanceId] : []).map(
+            (id) =>
+              ({
+                instanceId: id,
+                snapshot: {
+                  getSnapshot: Effect.succeed({
+                    instanceId: id,
+                    driver,
+                    enabled: true,
+                    installed: true,
+                    version: null,
+                    status: "ready",
+                    auth: { status: "authenticated" },
+                    checkedAt: DateTime.formatIso(now),
+                    models: [
+                      { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null },
+                    ],
+                    slashCommands: [],
+                    skills: [],
+                    usageLimits: {
+                      checkedAt: DateTime.formatIso(now),
+                      windows: [window(id === instanceId ? 100 : 20)],
+                    },
+                  }),
+                },
+              }) as unknown as ProviderInstance,
+          ),
+        ),
+      })),
+    ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty));
     const pendingReads = [...(rereads ?? [])];
     let reads = 0;
     const answer = yield* Deferred.make<void>();
@@ -296,24 +343,37 @@ it.effect.each([
           }),
       })),
     ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+    const settings = {
+      autoResumeLimitedThreads: true,
+      snoozeLimitedThreads: true,
+      providerInstances: { [otherInstanceId]: { driver } },
+    };
+    const databaseLayer = SqlitePersistence.layerMemory;
     const layerTest = Layer.mergeAll(
       ProviderReplayHarness.layerWithRegistry(
         { name: "usage-limit-early-refill" },
-        ProviderAdapterRegistry.layerSingle(
-          McpToolkitSupport.makeScriptedProviderAdapter({
-            instanceId,
-            driver,
-            model: "gpt-5.4",
-            cwd: process.cwd(),
-            capabilities: CodexProviderCapabilities,
-            turns: [],
-          }),
+        ProviderAdapterRegistry.layerFromAdapters(
+          [instanceId, otherInstanceId].map((id) =>
+            McpToolkitSupport.makeScriptedProviderAdapter({
+              instanceId: id,
+              driver,
+              model: "gpt-5.4",
+              cwd: process.cwd(),
+              capabilities: CodexProviderCapabilities,
+              turns: [],
+            }),
+          ),
         ),
-        { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+        { databaseLayer, runEffectWorker: false, settings },
+      ),
+      CommandReceiptStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(databaseLayer),
       ),
       layerRegistry,
+      layerInstances,
       Scheduler.layer,
-      ServerSettings.layerTest({ autoResumeLimitedThreads: true, snoozeLimitedThreads: true }),
+      ServerSettings.layerTest(settings),
     );
     yield* Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
@@ -387,12 +447,42 @@ it.effect.each([
           threadId,
           snoozedUntil: DateTime.formatIso(snoozedUntil),
         });
-      } else if (!betweenSweeps) yield* arm(run.id, resetAt);
+      } else if (!betweenSweeps && !switches) yield* arm(run.id, resetAt);
+      if (refusedForGood) {
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        yield* receipts.upsert({
+          commandId: CommandId.make(
+            `limit-resume:${threadId}:${run.id}:${Date.parse(resetAt)}:early-refill:arm:${run.id}:early`,
+          ),
+          threadId,
+          commandType: "message.dispatch",
+          acceptedAt: now,
+          resultSequence: 0,
+          status: "rejected",
+          error: "Send a message without /clear to apply the merged context first.",
+        });
+      }
       yield* Layer.build(UsageLimitRecoveryWorker.layer);
       // The sweep at startup arms the thread; the next is due after both readings are in.
       yield* TestClock.adjust(betweenSweeps ? "1 second" : "1 minute");
-      assert.isTrue((yield* getThread).thread.limitRecovery?.autoResume);
+      if (!switches) assert.isTrue((yield* getThread).thread.limitRecovery?.autoResume);
       for (const usedPercents of readings) yield* read(usedPercents);
+      if (switches) {
+        const { runs } = yield* getThread;
+        assert.lengthOf(runs, 2);
+        assert.equal(runs[1]?.manualContinuationOfRunId, run.id);
+        assert.equal(runs[1]?.providerInstanceId, otherInstanceId);
+        return;
+      }
+      if (refusedForGood) {
+        const { runs, thread } = yield* getThread;
+        assert.lengthOf(runs, 1);
+        assert.isTrue(thread.limitRecovery?.autoResume);
+        yield* TestClock.setTime(Date.parse(resetAt) - 1);
+        yield* TestClock.adjust("6 seconds");
+        assert.lengthOf((yield* getThread).runs, 2);
+        return;
+      }
       if (rereads) {
         assert.equal(reads, 0);
         if (streamed) {
@@ -1045,7 +1135,7 @@ it.effect("disarms auto-resume once its resume was refused for good", () =>
         }),
       ),
       Layer.provide(ServerSettings.layerTest(settings)),
-      Layer.provide(ProviderInstanceRegistry.layerEmpty),
+      Layer.provide(Layer.merge(ProviderRegistry.layerEmpty, ProviderInstanceRegistry.layerEmpty)),
       Layer.provideMerge(baseRuntime),
     );
 
