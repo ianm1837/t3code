@@ -93,7 +93,7 @@ const makeSweep = Effect.gen(function* () {
   const reread = Effect.fnUntraced(function* (instanceId: ProviderInstanceId, atMs: number) {
     const attempt = { atMs, running: true };
     rereads.set(instanceId, attempt);
-    yield* registry.refreshUsageLimits(instanceId).pipe(
+    yield* registry.refreshUsageLimits({ instanceId, readUsage: true }).pipe(
       Effect.ignoreCause({ log: true }),
       Effect.andThen(Effect.flatMap(registry.getProviders, observe)),
       Effect.ensuring(

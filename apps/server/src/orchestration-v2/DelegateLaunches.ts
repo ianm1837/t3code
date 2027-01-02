@@ -786,7 +786,7 @@ const make = Effect.gen(function* () {
         for (const [id, { at }] of rechecks) if (now - at > RECHECK_AFTER_MS) rechecks.delete(id);
         rechecks.set(pool, { at: now, done });
         return providers
-          .refreshUsageLimits(readable.instanceId)
+          .refreshUsageLimits({ instanceId: readable.instanceId, readUsage: true })
           .pipe(
             Effect.andThen(Effect.flatMap(providers.getProviders, reconcile)),
             Effect.ignoreCause({ log: true }),

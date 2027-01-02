@@ -281,9 +281,9 @@ it.effect.each([
         ...empty,
         getProviders: SubscriptionRef.get(usage),
         streamChanges: SubscriptionRef.changes(usage),
-        refreshUsageLimits: () =>
+        refreshUsageLimits: (input) =>
           Effect.suspend(() => {
-            reads++;
+            if (input?.instanceId === instanceId && input.readUsage) reads++;
             return rereads
               ? Deferred.await(answer).pipe(
                   Effect.andThen(read(pendingReads.shift() ?? [0], false)),
