@@ -583,7 +583,7 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
       });
       yield* probe(a);
 
-      yield* TestClock.adjust(Duration.days(31));
+      yield* TestClock.adjust(Duration.days(36501));
       expect((yield* a.links.list).map((link) => link.status)).toEqual(["expired"]);
       expect(yield* a.links.names).toEqual([]);
       yield* Ref.set(b.bearers, []);
@@ -752,7 +752,7 @@ it.effect(
         expect((yield* linkedSessions(b)).length).toBe(sessionsBeforeDowngrade);
         expect(Option.getOrUndefined(yield* a.links.get(box.environmentId))?.urls).toEqual([b.url]);
 
-        yield* TestClock.adjust(Duration.days(31));
+        yield* TestClock.adjust(Duration.days(36501));
         const refusedExpiredDowngrade = yield* a.links
           .link({
             url: lan,
